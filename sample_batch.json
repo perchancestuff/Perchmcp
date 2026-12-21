@@ -1,0 +1,6 @@
+[
+  {"action": "status"},
+  {"action": "eval", "js": "document.title"},
+  {"action": "wait_ms", "ms": 300},
+  {"action": "shot", "what": "editor"}
+]

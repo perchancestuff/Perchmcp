@@ -1,0 +1,565 @@
+#!/usr/bin/env python3
+"""
+perch — MCP server for Perchance.org generators.
+
+Full loop: browser-free pull, DSL analysis, workspace-first edits,
+live Playwright session (Firefox default), semantic list tools, UI batching.
+
+Run:
+  pip install -r requirements.txt
+  playwright install firefox
+  python server.py
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP
+
+from core.api import PerchanceAPI
+from core.browser import BrowserSession
+from core.dsl import PerchanceDSL
+from core.editor import LiveEditor
+from core.workspace import Workspace
+
+# ---------------------------------------------------------------------------
+# Globals
+# ---------------------------------------------------------------------------
+
+mcp = FastMCP(
+    "perch",
+    instructions=(
+        "MCP server for reading, analyzing, and live-editing Perchance.org generators. "
+        "Prefer pull + local workspace for reads. Use start only when you need live UI, "
+        "eval, or live writes. main.pjs is a Perchance DSL, not JavaScript."
+    ),
+)
+
+WORKSPACE = Workspace(Path.cwd() / ".perchance-workspace")
+API = PerchanceAPI()
+DSL = PerchanceDSL()
+SESSION = BrowserSession(engine="firefox", headed=False, workspace=Path.cwd() / ".perchance-browser")
+EDITOR = LiveEditor(SESSION, WORKSPACE)
+
+
+def _ok(**kwargs: Any) -> str:
+    payload = {"ok": True, **kwargs}
+    return json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+
+
+def _err(msg: str, **kwargs: Any) -> str:
+    payload = {"ok": False, "error": msg, **kwargs}
+    return json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+
+
+# ===========================================================================
+# Browser-free tools
+# ===========================================================================
+
+
+@mcp.tool()
+async def pull(name: str, write_files: bool = True) -> str:
+    """
+    Browser-free: fetch generator source (main.pjs + index.html) into local workspace.
+    Prefer this for reading/grepping. No Cloudflare, ~1s.
+    """
+    t0 = time.perf_counter()
+    try:
+        result = await API.pull(name, WORKSPACE.root, write_files=write_files)
+        result["ms"] = int((time.perf_counter() - t0) * 1000)
+        return json.dumps(result, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e), name=name)
+
+
+@mcp.tool()
+async def fetch_generator(name: str) -> str:
+    """
+    Browser-free: return modelText + outputTemplate without writing files.
+    """
+    t0 = time.perf_counter()
+    try:
+        data = await API.fetch_generator_html(name)
+        # Truncate huge bodies for MCP transport
+        for key in ("modelText", "outputTemplate"):
+            if key in data and isinstance(data[key], str) and len(data[key]) > 80_000:
+                data[key] = data[key][:80_000] + "\n/* …truncated… */"
+        data["ms"] = int((time.perf_counter() - t0) * 1000)
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e), name=name)
+
+
+@mcp.tool()
+async def list_src(name: str) -> str:
+    """
+    Browser-free best-effort list of generator src/ files (owner-saved only).
+    Collab pending files require a live session.
+    """
+    try:
+        return json.dumps(await API.list_src(name), ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def get_src(name: str, path: str) -> str:
+    """Browser-free fetch of a single src/ file by path."""
+    try:
+        data = await API.fetch_src_file(name, path)
+        if data.get("content") and len(str(data["content"])) > 60_000:
+            data["content"] = str(data["content"])[:60_000] + "\n/* truncated */"
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def workspace_status(name: str | None = None) -> str:
+    """Show local workspace status for one generator or list all."""
+    if name:
+        return _ok(**WORKSPACE.status(name))
+    gens = WORKSPACE.list_generators()
+    return _ok(generators=gens, root=str(WORKSPACE.root))
+
+
+@mcp.tool()
+async def read_local(name: str, pane: str = "model", offset: int = 1, limit: int = 200) -> str:
+    """
+    Read local workspace pane as numbered lines (1-indexed).
+    pane: model (main.pjs) | output (index.html)
+    """
+    try:
+        text = WORKSPACE.read_pane(name, pane)
+        lines = text.splitlines()
+        start = max(1, offset)
+        end = min(len(lines), start + limit - 1)
+        numbered = [f"{i}|{lines[i-1]}" for i in range(start, end + 1)]
+        return _ok(
+            name=name,
+            pane=pane,
+            offset=start,
+            end=end,
+            total_lines=len(lines),
+            lines=numbered,
+            truncated=end < len(lines),
+        )
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def outline(name: str, pane: str = "model", limit: int = 200) -> str:
+    """
+    DSL-aware outline of lists/imports in main.pjs (or raw structure for HTML).
+    Prefer over reading entire 40k-line files.
+    """
+    try:
+        if not WORKSPACE.exists(name):
+            await API.pull(name, WORKSPACE.root)
+        text = WORKSPACE.read_pane(name, pane)
+        if pane in ("model", "main", "lists", "main.pjs"):
+            data = DSL.outline(text, limit=limit)
+        else:
+            data = {
+                "ok": True,
+                "pane": pane,
+                "total_lines": text.count("\n") + 1,
+                "note": "HTML pane — use grep/read_local for structure",
+                "preview": text[:1500],
+            }
+        data["name"] = name
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def analyze_lists(name: str) -> str:
+    """
+    Semantic analysis of main.pjs: empty lists, weights, undefined refs, unused lists.
+    """
+    try:
+        if not WORKSPACE.exists(name):
+            await API.pull(name, WORKSPACE.root)
+        text = WORKSPACE.read_model(name)
+        data = DSL.analyze_lists(text)
+        data["name"] = name
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def grep_source(
+    name: str,
+    pattern: str,
+    pane: str = "model",
+    ignore_case: bool = True,
+    max_matches: int = 40,
+) -> str:
+    """Regex grep over local workspace pane."""
+    try:
+        if not WORKSPACE.exists(name):
+            await API.pull(name, WORKSPACE.root)
+        text = WORKSPACE.read_pane(name, pane)
+        data = DSL.grep(text, pattern, ignore_case=ignore_case, max_matches=max_matches)
+        data["name"] = name
+        data["pane"] = pane
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def find_list(name: str, list_name: str) -> str:
+    """Return line range and items for a named list in main.pjs."""
+    try:
+        if not WORKSPACE.exists(name):
+            await API.pull(name, WORKSPACE.root)
+        text = WORKSPACE.read_model(name)
+        data = DSL.find_list(text, list_name)
+        data["generator"] = name
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def edit_list(
+    name: str,
+    list_name: str,
+    add_item: str | None = None,
+    old_text: str | None = None,
+    new_text: str | None = None,
+    weight: float | None = None,
+    index: int | None = None,
+    apply_live: bool = False,
+) -> str:
+    """
+    Semantic list edit on main.pjs.
+    Modes:
+      - add_item: append an item (optional weight)
+      - old_text + new_text: replace matching item
+      - index + new_text: replace by 0-based item index
+    Writes local workspace; set apply_live=True to also push to open editor session.
+    """
+    try:
+        if not WORKSPACE.exists(name):
+            await API.pull(name, WORKSPACE.root)
+        text = WORKSPACE.read_model(name)
+        result = DSL.patch_list_item(
+            text,
+            list_name,
+            old_text=old_text,
+            new_text=new_text,
+            add_item=add_item,
+            weight=weight,
+            index=index,
+        )
+        if not result.get("ok"):
+            return json.dumps(result, ensure_ascii=False, indent=2)
+
+        new_source = result["new_source"]
+        WORKSPACE.write_model(name, new_source)
+        result["workspace_updated"] = True
+        result.pop("new_source", None)  # too large for response by default
+        result["model_path"] = str(WORKSPACE.model_path(name))
+
+        if apply_live and SESSION.running and SESSION.generator_name == name:
+            live = await EDITOR.write_live_pane("model", new_source)
+            result["live"] = live
+        elif apply_live:
+            result["live"] = {
+                "ok": False,
+                "hint": "No matching live session; workspace updated only",
+            }
+
+        return json.dumps(result, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def patch_local(
+    name: str,
+    pane: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+    apply_live: bool = False,
+) -> str:
+    """
+    Exact text patch on local workspace pane.
+    Prefer edit_list for list items when possible.
+    """
+    try:
+        if not WORKSPACE.exists(name):
+            return _err("No local copy. Run pull first.", name=name)
+        text = WORKSPACE.read_pane(name, pane)
+        if old_string not in text:
+            return _err("old_string not found", pane=pane, hint="Use grep_source first")
+        count = text.count(old_string)
+        updated = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
+        WORKSPACE.write_pane(name, pane, updated)
+        out: dict[str, Any] = {
+            "ok": True,
+            "replacements": count if replace_all else 1,
+            "pane": pane,
+            "workspace": str(WORKSPACE.gen_dir(name)),
+        }
+        if apply_live and SESSION.running and SESSION.generator_name == name:
+            out["live"] = await EDITOR.write_live_pane(pane, updated)
+        return json.dumps(out, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def write_local(name: str, pane: str, content: str) -> str:
+    """Replace entire local pane content (main.pjs or index.html)."""
+    try:
+        result = WORKSPACE.write_pane(name, pane, content)
+        return json.dumps(result, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+
+@mcp.tool()
+async def diff_local(name: str, pane: str, new_content: str, context: int = 2) -> str:
+    """Show unified diff of current local pane vs proposed new_content (dry-run)."""
+    try:
+        if not WORKSPACE.exists(name):
+            return _err("No local copy. Run pull first.")
+        old = WORKSPACE.read_pane(name, pane)
+        lines = WORKSPACE.diff_lines(old, new_content, context=context)
+        return _ok(name=name, pane=pane, diff=lines[:500], diff_lines=len(lines))
+    except Exception as e:
+        return _err(str(e))
+
+
+# ===========================================================================
+# Session / live tools
+# ===========================================================================
+
+
+@mcp.tool()
+async def start(
+    name: str,
+    collab_key: str | None = None,
+    headed: bool = False,
+    engine: str = "firefox",
+    force: bool = False,
+    width: int = 1500,
+    height: int = 900,
+) -> str:
+    """
+    Start live Playwright session on the generator editor.
+    Default engine=firefox (best vs Cloudflare on Perchance subdomains).
+    Use headed=True if headless is challenged.
+    """
+    if engine not in ("firefox", "chromium", "chrome", "webkit"):
+        return _err(f"Unsupported engine '{engine}'")
+    result = await SESSION.start(
+        name,
+        collab_key=collab_key,
+        force=force,
+        width=width,
+        height=height,
+        headed=headed,
+        engine=engine,  # type: ignore[arg-type]
+    )
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+
+@mcp.tool()
+async def status() -> str:
+    """Live session status (running, generator, Cloudflare probe, engine)."""
+    return json.dumps(await SESSION.status(), ensure_ascii=False, indent=2, default=str)
+
+
+@mcp.tool()
+async def stop() -> str:
+    """Close the browser session."""
+    return json.dumps(await SESSION.stop(), ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def navigate(url: str) -> str:
+    """Navigate the live page to any URL (recovery / Cloudflare clear)."""
+    return json.dumps(await SESSION.navigate(url), ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def read_live(pane: str = "model") -> str:
+    """Read pane from live editor (falls back to workspace)."""
+    data = await EDITOR.read_live_pane(pane)
+    if data.get("ok") and isinstance(data.get("content"), str):
+        content = data["content"]
+        if len(content) > 60_000:
+            data["content"] = content[:60_000] + "\n/* truncated */"
+            data["truncated"] = True
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def write_live(pane: str, content: str) -> str:
+    """Write full pane content to live editor + workspace."""
+    return json.dumps(await EDITOR.write_live_pane(pane, content), ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def patch_live(
+    pane: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+) -> str:
+    """Patch live editor pane (workspace-backed for reliability)."""
+    return json.dumps(
+        await EDITOR.apply_patch(pane, old_string, new_string, replace_all=replace_all),
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.tool()
+async def refresh(mode: str = "hot") -> str:
+    """
+    Refresh generator preview.
+    mode=hot: in-page update hooks (preferred).
+    mode=rebuild: reload preview iframe.
+    """
+    return json.dumps(await EDITOR.refresh_preview(mode=mode), ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def eval_js(js: str, frame: str = "page") -> str:
+    """
+    Evaluate JavaScript in the live page.
+    frame: page | preview
+    Treat generator code as untrusted.
+    """
+    return json.dumps(await SESSION.evaluate(js, frame=frame), ensure_ascii=False, indent=2, default=str)
+
+
+@mcp.tool()
+async def click(selector: str, nth: int = 0) -> str:
+    """Click an element in the live editor page (CSS selector)."""
+    return json.dumps(await SESSION.click(selector, nth=nth), ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def type_text(selector: str, text: str, clear: bool = True) -> str:
+    """Type into an input/textarea in the live page."""
+    return json.dumps(await SESSION.type_text(selector, text, clear=clear), ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def shot(what: str = "editor", path: str | None = None) -> str:
+    """
+    Screenshot the editor page or preview iframe.
+    what: editor | preview
+    """
+    return json.dumps(await SESSION.screenshot(path=path, what=what), ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def batch(steps_json: str) -> str:
+    """
+    Run a chain of UI actions in one call.
+    steps_json: JSON array of {action, ...args}
+    Actions: click, type, eval, wait_ms, shot, refresh, status
+    Example:
+      [{"action":"click","selector":"button"},{"action":"wait_ms","ms":500},{"action":"shot"}]
+    """
+    try:
+        steps = json.loads(steps_json)
+        if not isinstance(steps, list):
+            return _err("steps_json must be a JSON array")
+    except json.JSONDecodeError as e:
+        return _err(f"Invalid JSON: {e}")
+
+    results = []
+    t0 = time.perf_counter()
+    for i, step in enumerate(steps):
+        action = step.get("action")
+        try:
+            if action == "click":
+                r = await SESSION.click(step["selector"], nth=step.get("nth", 0))
+            elif action == "type":
+                r = await SESSION.type_text(
+                    step["selector"], step["text"], clear=step.get("clear", True)
+                )
+            elif action == "eval":
+                r = await SESSION.evaluate(step["js"], frame=step.get("frame", "page"))
+            elif action == "wait_ms":
+                import asyncio
+
+                await asyncio.sleep(step.get("ms", 200) / 1000)
+                r = {"ok": True, "waited_ms": step.get("ms", 200)}
+            elif action == "shot":
+                r = await SESSION.screenshot(what=step.get("what", "editor"))
+            elif action == "refresh":
+                r = await EDITOR.refresh_preview(mode=step.get("mode", "hot"))
+            elif action == "status":
+                r = await SESSION.status()
+            else:
+                r = {"ok": False, "error": f"Unknown action '{action}'"}
+            results.append({"step": i, "action": action, "result": r})
+            if not r.get("ok", True) and not step.get("continue_on_error"):
+                break
+        except Exception as e:
+            results.append({"step": i, "action": action, "result": {"ok": False, "error": str(e)}})
+            if not step.get("continue_on_error"):
+                break
+
+    return _ok(
+        steps=len(steps),
+        completed=len(results),
+        results=results,
+        ms=int((time.perf_counter() - t0) * 1000),
+    )
+
+
+# ===========================================================================
+# Meta
+# ===========================================================================
+
+
+@mcp.tool()
+async def help_tools() -> str:
+    """Operating guide for perch — the Perchance MCP server."""
+    guide = {
+        "product": "perch — full MCP control for Perchance generators",
+        "read_source": "pull → outline / analyze_lists / grep_source / read_local / find_list",
+        "edit_lists": "edit_list (semantic) or patch_local (exact text)",
+        "live_session": "start → status → read_live / write_live / patch_live / refresh",
+        "ui_test": "click / type_text / eval_js / shot / batch",
+        "rules": [
+            "Workspace is source of truth; live apply is optional push",
+            "Prefer pull + local tools for reading (no Cloudflare)",
+            "main.pjs is Perchance DSL, not JavaScript",
+            "Never put secrets in generators (they are public)",
+            "Collab keys are credentials — pass as args only",
+            "Firefox is the default live engine",
+        ],
+        "roadmap": [
+            "CF recovery ladder + engine failover",
+            "Hardened live pane writes",
+            "src upload/delete + public upload",
+        ],
+    }
+    return json.dumps(guide, indent=2)
+
+
+def main() -> None:
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

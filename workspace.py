@@ -1,0 +1,156 @@
+"""
+Local workspace for generator mirrors.
+
+Layout:
+  workspace/
+    <generator_name>/
+      main.pjs
+      index.html
+      meta.json
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+
+class Workspace:
+    def __init__(self, root: Path | str | None = None):
+        if root is None:
+            root = Path.cwd() / ".perchance-workspace"
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def gen_dir(self, name: str) -> Path:
+        d = self.root / name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def model_path(self, name: str) -> Path:
+        return self.gen_dir(name) / "main.pjs"
+
+    def output_path(self, name: str) -> Path:
+        return self.gen_dir(name) / "index.html"
+
+    def meta_path(self, name: str) -> Path:
+        return self.gen_dir(name) / "meta.json"
+
+    def read_model(self, name: str) -> str:
+        p = self.model_path(name)
+        if not p.exists():
+            raise FileNotFoundError(f"No local main.pjs for '{name}'. Run pull first.")
+        return p.read_text(encoding="utf-8")
+
+    def read_output(self, name: str) -> str:
+        p = self.output_path(name)
+        if not p.exists():
+            raise FileNotFoundError(f"No local index.html for '{name}'. Run pull first.")
+        return p.read_text(encoding="utf-8")
+
+    def write_model(self, name: str, content: str) -> dict[str, Any]:
+        p = self.model_path(name)
+        p.write_text(content, encoding="utf-8")
+        self._touch_meta(name, "model")
+        return {
+            "ok": True,
+            "path": str(p),
+            "lines": content.count("\n") + (1 if content else 0),
+            "sha256": hashlib.sha256(content.encode()).hexdigest()[:16],
+        }
+
+    def write_output(self, name: str, content: str) -> dict[str, Any]:
+        p = self.output_path(name)
+        p.write_text(content, encoding="utf-8")
+        self._touch_meta(name, "output")
+        return {
+            "ok": True,
+            "path": str(p),
+            "lines": content.count("\n") + (1 if content else 0),
+            "sha256": hashlib.sha256(content.encode()).hexdigest()[:16],
+        }
+
+    def read_pane(self, name: str, pane: str) -> str:
+        pane = pane.lower()
+        if pane in ("model", "main", "main.pjs", "lists"):
+            return self.read_model(name)
+        if pane in ("output", "html", "index", "index.html"):
+            return self.read_output(name)
+        raise ValueError(f"Unknown pane '{pane}'. Use 'model' or 'output'.")
+
+    def write_pane(self, name: str, pane: str, content: str) -> dict[str, Any]:
+        pane = pane.lower()
+        if pane in ("model", "main", "main.pjs", "lists"):
+            return self.write_model(name, content)
+        if pane in ("output", "html", "index", "index.html"):
+            return self.write_output(name, content)
+        raise ValueError(f"Unknown pane '{pane}'. Use 'model' or 'output'.")
+
+    def exists(self, name: str) -> bool:
+        return self.model_path(name).exists() or self.output_path(name).exists()
+
+    def status(self, name: str) -> dict[str, Any]:
+        info: dict[str, Any] = {"name": name, "workspace": str(self.gen_dir(name))}
+        for label, path in (
+            ("model", self.model_path(name)),
+            ("output", self.output_path(name)),
+        ):
+            if path.exists():
+                text = path.read_text(encoding="utf-8")
+                info[label] = {
+                    "path": str(path),
+                    "bytes": path.stat().st_size,
+                    "lines": text.count("\n") + (1 if text else 0),
+                    "sha256": hashlib.sha256(text.encode()).hexdigest()[:16],
+                    "mtime": path.stat().st_mtime,
+                }
+            else:
+                info[label] = None
+        meta = self.meta_path(name)
+        if meta.exists():
+            try:
+                info["meta"] = json.loads(meta.read_text(encoding="utf-8"))
+            except Exception:
+                info["meta"] = None
+        return info
+
+    def diff_lines(self, old: str, new: str, context: int = 2) -> list[str]:
+        """Simple unified-ish line diff for agent readability."""
+        old_lines = old.splitlines()
+        new_lines = new.splitlines()
+        # Minimal LCS-free diff for clarity (not optimal, but fine for agents)
+        out: list[str] = []
+        from difflib import unified_diff
+
+        for line in unified_diff(
+            old_lines,
+            new_lines,
+            fromfile="old",
+            tofile="new",
+            n=context,
+            lineterm="",
+        ):
+            out.append(line)
+        return out
+
+    def list_generators(self) -> list[str]:
+        return sorted(
+            p.name
+            for p in self.root.iterdir()
+            if p.is_dir() and not p.name.startswith(".")
+        )
+
+    def _touch_meta(self, name: str, pane: str) -> None:
+        meta_path = self.meta_path(name)
+        data: dict[str, Any] = {}
+        if meta_path.exists():
+            try:
+                data = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+        data["last_write"] = {"pane": pane, "ts": time.time()}
+        data["name"] = name
+        meta_path.write_text(json.dumps(data, indent=2), encoding="utf-8")

@@ -1,0 +1,360 @@
+"""
+Playwright browser session for the live Perchance editor.
+
+Default engine: Firefox (best Cloudflare behavior on perchance.org subdomains).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from typing import Any, Literal
+
+EngineName = Literal["firefox", "chromium", "chrome", "webkit"]
+
+
+class BrowserSession:
+    """
+    Manages a single Playwright browser + page pointed at a Perchance editor.
+    """
+
+    def __init__(
+        self,
+        *,
+        engine: EngineName = "firefox",
+        headed: bool = False,
+        workspace: Path | None = None,
+    ):
+        self.engine = engine
+        self.headed = headed
+        self.workspace = workspace or Path.cwd() / ".perchance-browser"
+        self.workspace.mkdir(parents=True, exist_ok=True)
+
+        self._playwright = None
+        self._browser = None
+        self._context = None
+        self._page = None
+        self.generator_name: str | None = None
+        self.collab_key: str | None = None
+        self.started_at: float | None = None
+        self.last_error: str | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._page is not None and not self._page.is_closed()
+
+    async def start(
+        self,
+        name: str,
+        *,
+        collab_key: str | None = None,
+        force: bool = False,
+        width: int = 1500,
+        height: int = 900,
+        headed: bool | None = None,
+        engine: EngineName | None = None,
+    ) -> dict[str, Any]:
+        """
+        Launch browser and open the generator editor.
+        URL shape: https://perchance.org/<name>#edit
+        Collab:    https://perchance.org/<name>#edit:collab=<key>
+        """
+        if headed is not None:
+            self.headed = headed
+        if engine is not None:
+            self.engine = engine
+
+        if (
+            self.running
+            and not force
+            and self.generator_name == name
+            and self.collab_key == collab_key
+        ):
+            return await self.status()
+
+        await self.stop()
+
+        t0 = time.perf_counter()
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as e:
+            return {
+                "ok": False,
+                "error": "playwright not installed. Run: pip install playwright && playwright install firefox",
+                "detail": str(e),
+            }
+
+        self._playwright = await async_playwright().start()
+        launcher = getattr(self._playwright, self.engine, None)
+        if launcher is None:
+            await self._playwright.stop()
+            self._playwright = None
+            return {"ok": False, "error": f"Unknown engine '{self.engine}'"}
+
+        try:
+            self._browser = await launcher.launch(
+                headless=not self.headed,
+                args=["--disable-blink-features=AutomationControlled"]
+                if self.engine in ("chromium", "chrome")
+                else None,
+            )
+            self._context = await self._browser.new_context(
+                viewport={"width": width, "height": height},
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) "
+                    "Gecko/20100101 Firefox/121.0"
+                    if self.engine == "firefox"
+                    else None
+                ),
+            )
+            self._page = await self._context.new_page()
+        except Exception as e:
+            await self.stop()
+            return {
+                "ok": False,
+                "error": f"Failed to launch {self.engine}: {e}",
+                "hint": "Run: playwright install firefox",
+            }
+
+        # Build editor URL
+        fragment = "edit"
+        if collab_key:
+            fragment = f"edit:collab={collab_key}"
+        url = f"https://perchance.org/{name}#{fragment}"
+
+        try:
+            await self._page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            # Wait for editor-ish signals
+            await self._wait_for_editor(timeout_ms=45_000)
+        except Exception as e:
+            self.last_error = str(e)
+            # Still mark as started so status/recovery tools work
+            self.generator_name = name
+            self.collab_key = collab_key
+            self.started_at = time.time()
+            return {
+                "ok": False,
+                "error": f"Navigation/editor load issue: {e}",
+                "url": url,
+                "engine": self.engine,
+                "headed": self.headed,
+                "ms": int((time.perf_counter() - t0) * 1000),
+                "hint": "Try headed=True, force=True, or engine=firefox. Cloudflare may need a retry.",
+            }
+
+        self.generator_name = name
+        self.collab_key = collab_key
+        self.started_at = time.time()
+        self.last_error = None
+
+        st = await self.status()
+        st["ms"] = int((time.perf_counter() - t0) * 1000)
+        st["url"] = url
+        return st
+
+    async def _wait_for_editor(self, timeout_ms: int = 45_000) -> None:
+        """Best-effort wait until the editor UI is present."""
+        assert self._page
+        selectors = [
+            "textarea",
+            "[contenteditable='true']",
+            "#listsEditor",
+            ".CodeMirror",
+            "iframe",
+        ]
+        deadline = time.perf_counter() + timeout_ms / 1000
+        last_err = None
+        while time.perf_counter() < deadline:
+            for sel in selectors:
+                try:
+                    el = await self._page.query_selector(sel)
+                    if el:
+                        return
+                except Exception as e:
+                    last_err = e
+            # Cloudflare challenge detection
+            content = ""
+            try:
+                content = (await self._page.content())[:3000].lower()
+            except Exception:
+                pass
+            if "just a moment" in content or "cf-browser-verification" in content:
+                await asyncio.sleep(2.0)
+                continue
+            await asyncio.sleep(0.4)
+        if last_err:
+            raise TimeoutError(f"Editor not ready: {last_err}")
+        raise TimeoutError("Editor selectors never appeared")
+
+    async def stop(self) -> dict[str, Any]:
+        errors = []
+        for obj, name in (
+            (self._page, "page"),
+            (self._context, "context"),
+            (self._browser, "browser"),
+        ):
+            if obj is not None:
+                try:
+                    await obj.close()
+                except Exception as e:
+                    errors.append(f"{name}: {e}")
+        if self._playwright is not None:
+            try:
+                await self._playwright.stop()
+            except Exception as e:
+                errors.append(f"playwright: {e}")
+
+        self._page = None
+        self._context = None
+        self._browser = None
+        self._playwright = None
+        was = self.generator_name
+        self.generator_name = None
+        self.collab_key = None
+        self.started_at = None
+        return {"ok": True, "stopped": was, "errors": errors or None}
+
+    async def status(self) -> dict[str, Any]:
+        base = {
+            "ok": True,
+            "running": self.running,
+            "generator": self.generator_name,
+            "collab_key_set": bool(self.collab_key),
+            "engine": self.engine,
+            "headed": self.headed,
+            "started_at": self.started_at,
+            "last_error": self.last_error,
+        }
+        if not self.running:
+            return base
+
+        assert self._page
+        try:
+            title = await self._page.title()
+            url = self._page.url
+            base["title"] = title
+            base["url"] = url
+            # Probe for Cloudflare
+            body_snip = ""
+            try:
+                body_snip = (await self._page.inner_text("body"))[:400].lower()
+            except Exception:
+                pass
+            base["cloudflare_challenge"] = (
+                "just a moment" in body_snip or "checking your browser" in body_snip
+            )
+        except Exception as e:
+            base["probe_error"] = str(e)
+        return base
+
+    async def evaluate(self, js: str, *, frame: str = "page") -> dict[str, Any]:
+        """Run JS in page or a named frame (editor / preview)."""
+        if not self.running:
+            return {"ok": False, "error": "No active session. Call start first."}
+        assert self._page
+        t0 = time.perf_counter()
+        try:
+            target = self._page
+            if frame in ("preview", "iframe", "output"):
+                frames = self._page.frames
+                # Prefer non-main frames
+                for f in frames:
+                    if f != self._page.main_frame:
+                        target = f
+                        break
+            result = await target.evaluate(js)
+            return {
+                "ok": True,
+                "result": result,
+                "frame": frame,
+                "ms": int((time.perf_counter() - t0) * 1000),
+            }
+        except Exception as e:
+            return {
+                "ok": False,
+                "error": str(e),
+                "frame": frame,
+                "ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+    async def screenshot(
+        self,
+        path: str | Path | None = None,
+        *,
+        what: str = "editor",
+        full_page: bool = False,
+    ) -> dict[str, Any]:
+        if not self.running:
+            return {"ok": False, "error": "No active session"}
+        assert self._page
+        if path is None:
+            path = self.workspace / f"shot_{int(time.time())}.png"
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        try:
+            if what == "preview":
+                # Try to screenshot the main generator iframe
+                frame_el = await self._page.query_selector("iframe")
+                if frame_el:
+                    await frame_el.screenshot(path=str(path))
+                else:
+                    await self._page.screenshot(path=str(path), full_page=full_page)
+            else:
+                await self._page.screenshot(path=str(path), full_page=full_page)
+            return {"ok": True, "path": str(path), "what": what}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def click(self, selector: str, *, nth: int = 0, timeout: int = 10_000) -> dict[str, Any]:
+        if not self.running:
+            return {"ok": False, "error": "No active session"}
+        assert self._page
+        try:
+            loc = self._page.locator(selector)
+            await loc.nth(nth).click(timeout=timeout)
+            return {"ok": True, "selector": selector, "nth": nth}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "selector": selector}
+
+    async def type_text(
+        self,
+        selector: str,
+        text: str,
+        *,
+        clear: bool = True,
+        timeout: int = 10_000,
+    ) -> dict[str, Any]:
+        if not self.running:
+            return {"ok": False, "error": "No active session"}
+        assert self._page
+        try:
+            loc = self._page.locator(selector).first
+            if clear:
+                await loc.fill(text, timeout=timeout)
+            else:
+                await loc.type(text, timeout=timeout)
+            return {"ok": True, "selector": selector, "length": len(text)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def navigate(self, url: str) -> dict[str, Any]:
+        if not self.running:
+            return {"ok": False, "error": "No active session"}
+        assert self._page
+        try:
+            await self._page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            return {"ok": True, "url": self._page.url}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def content(self) -> dict[str, Any]:
+        if not self.running:
+            return {"ok": False, "error": "No active session"}
+        assert self._page
+        try:
+            html = await self._page.content()
+            return {"ok": True, "length": len(html), "html_preview": html[:2000]}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
