@@ -44,6 +44,17 @@ async def main():
                 await call(s, "write_live", {"pane": "model", "content": content})
             else:
                 print("\nNo live content read, skipping write test")
+            # --- live src/ cycle (local draft only, save=False) ---
+            await call(s, "init_src_draft")
+            await call(s, "list_src_live")
+            sw = await call(s, "write_src_live", {"path": "perch-test.txt", "content": "hello perch\nline2\n"})
+            sr = await call(s, "read_src_live", {"path": "perch-test.txt"})
+            sd = await call(s, "delete_src_live", {"path": "perch-test.txt"})
+            sl = await call(s, "list_src_live")
+            print("\nSRC VERIFIED:", bool(sw.get("verified") and sr.get("sha256") == sw.get("sha256")
+                  and sd.get("verified") and "perch-test.txt" not in (sl.get("files") or {})),
+                  "| write:", sw.get("verified"), "| sha match:", sr.get("sha256") == sw.get("sha256"),
+                  "| delete:", sd.get("verified"), "| saved:", sw.get("saved"))
             await call(s, "console_errors")
             await call(s, "stop")
     print("\nTEST DONE")
