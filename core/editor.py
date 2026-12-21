@@ -39,7 +39,15 @@ class LiveEditor:
             return {"ok": False, "error": "No session and no local workspace copy"}
 
         # Heuristic probes — Perchance editor structure changes over time
+        idx = 0 if pane in ("model", "main", "lists") else 1
         probes = [
+            """(() => {
+                const els = document.querySelectorAll('.cm-content');
+                if (!els.length) return null;
+                const el = els[Math.min(%d, els.length-1)];
+                const lines = el.querySelectorAll('.cm-line');
+                return lines.length ? [...lines].map(l => l.textContent).join('\\n') : el.innerText;
+            })()""" % idx,
             # CodeMirror
             """(() => {
                 const cms = document.querySelectorAll('.CodeMirror');
@@ -123,6 +131,14 @@ class LiveEditor:
 
         js = f"""(() => {{
             const text = {payload};
+            const els = document.querySelectorAll('.cm-content');
+            if (els.length) {{
+                const el = els[Math.min({idx}, els.length-1)];
+                el.focus();
+                document.execCommand('selectAll', false, null);
+                const ok = document.execCommand('insertText', false, text);
+                return {{method: 'CodeMirror6', ok: !!ok}};
+            }}
             const cms = document.querySelectorAll('.CodeMirror');
             if (cms.length) {{
                 const cm = cms[Math.min({idx}, cms.length-1)];
@@ -131,7 +147,8 @@ class LiveEditor:
                     return {{method: 'CodeMirror', ok: true}};
                 }}
             }}
-            const areas = document.querySelectorAll('textarea');
+            const areas = [...document.querySelectorAll('textarea')]
+                .filter(a => a.id !== 'aiAgentInputEl');
             if (areas.length) {{
                 const a = areas[Math.min({idx}, areas.length-1)];
                 a.value = text;
@@ -142,11 +159,19 @@ class LiveEditor:
             return {{method: null, ok: false}};
         }})()"""
 
-        res = await self.session.evaluate(js, frame="page")
+        probe = await self.session.evaluate(
+            "document.querySelectorAll('.cm-content').length", frame="page")
+        if probe.get("ok") and probe.get("result"):
+            kb = await self.session.insert_text(".cm-content", content, nth=idx)
+            res = {"ok": kb.get("ok", False),
+                   "result": {"method": "CodeMirror6-paste", "ok": kb.get("ok", False)},
+                   "frame": "page", "error": kb.get("error")}
+        else:
+            res = await self.session.evaluate(js, frame="page")
         if res.get("ok") and isinstance(res.get("result"), dict) and res["result"].get("ok"):
             method = res["result"].get("method")
             want = content.replace("\r\n", "\n").rstrip("\n")
-            verified, verify_source, actual_len = False, None, None
+            verified, verify_source, actual_len, diff = False, None, None, None
             for _ in range(3):
                 back = await self.read_live_pane(pane)
                 verify_source = back.get("source")
@@ -154,6 +179,9 @@ class LiveEditor:
                     actual = str(back.get("content", "")).replace("\r\n", "\n").rstrip("\n")
                     actual_len = len(actual)
                     verified = actual == want
+                    if not verified:
+                        i = next((k for k in range(min(len(actual),len(want))) if actual[k]!=want[k]), min(len(actual),len(want)))
+                        diff = {"at": i, "want": repr(want[max(0,i-40):i+40]), "actual": repr(actual[max(0,i-40):i+40])}
                     if verified:
                         break
             return {
@@ -166,6 +194,7 @@ class LiveEditor:
                 "verify_source": verify_source,
                 "expected_chars": len(want),
                 "actual_chars": actual_len,
+                "diff": diff,
                 "workspace_updated": bool(name),
                 **({} if verified else {"error": "Live write did not verify on read-back",
                     "hint": "Workspace copy is correct. Live pane may have normalized, truncated, or rejected the write."}),

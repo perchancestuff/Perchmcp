@@ -7,7 +7,11 @@ Default engine: Firefox (best Cloudflare behavior on perchance.org subdomains).
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
+import subprocess
 import time
+import pathlib
 from pathlib import Path
 from typing import Any, Literal
 
@@ -87,38 +91,60 @@ class BrowserSession:
                 "detail": str(e),
             }
 
+        if os.path.isdir("/data/data/com.termux/files/usr"):
+            node = shutil.which("node") or "/data/data/com.termux/files/usr/bin/node"
+            if node:
+                os.environ.setdefault("PLAYWRIGHT_NODEJS_PATH", node)
+            bp = pathlib.Path.home() / "ms-playwright"
+            bp.mkdir(exist_ok=True)
+            os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(bp))
+            os.environ.setdefault("TMPDIR", "/data/data/com.termux/files/usr/tmp")
+            if not os.environ.get("DISPLAY") and shutil.which("Xvfb"):
+                self._xvfb = subprocess.Popen(
+                    ["Xvfb", ":99", "-screen", "0", "1400x1000x24"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                os.environ["DISPLAY"] = ":99"
+                self.headed = True
         self._playwright = await async_playwright().start()
-        launcher = getattr(self._playwright, self.engine, None)
-        if launcher is None:
-            await self._playwright.stop()
-            self._playwright = None
-            return {"ok": False, "error": f"Unknown engine '{self.engine}'"}
-
+        candidates = [self.engine]
+        sys_chromium = (os.environ.get("PERCH_BROWSER_PATH")
+            or shutil.which("chromium-browser") or shutil.which("chromium")
+            or shutil.which("google-chrome"))
+        if sys_chromium and "chromium" not in candidates:
+            candidates.append("chromium")
+        errors, launched = [], False
+        for cand in candidates:
+            launcher = getattr(self._playwright, cand, None)
+            if launcher is None:
+                errors.append(f"{cand}: unknown engine"); continue
+            kwargs = {"headless": not self.headed}
+            if cand in ("chromium", "chrome"):
+                args = ["--disable-blink-features=AutomationControlled"]
+                if sys_chromium:
+                    kwargs["executable_path"] = sys_chromium
+                    args += ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
+                kwargs["args"] = args
+            try:
+                self._browser = await launcher.launch(**kwargs)
+            except Exception as e:
+                errors.append(f"{cand}: {e}"); continue
+            self.engine, self._launch_errors, launched = cand, errors, True
+            break
+        if not launched:
+            await self.stop()
+            return {"ok": False, "error": "All engines failed to launch",
+                "attempts": errors,
+                "hint": "Desktop: playwright install firefox. Termux: pkg install x11-repo chromium nodejs"}
         try:
-            self._browser = await launcher.launch(
-                headless=not self.headed,
-                args=["--disable-blink-features=AutomationControlled"]
-                if self.engine in ("chromium", "chrome")
-                else None,
-            )
             self._context = await self._browser.new_context(
                 viewport={"width": width, "height": height},
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) "
-                    "Gecko/20100101 Firefox/121.0"
-                    if self.engine == "firefox"
-                    else None
-                ),
-            )
+                user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) "
+                    "Gecko/20100101 Firefox/121.0" if self.engine == "firefox" else None))
             self._page = await self._context.new_page()
             self._attach_console_listeners()
         except Exception as e:
             await self.stop()
-            return {
-                "ok": False,
-                "error": f"Failed to launch {self.engine}: {e}",
-                "hint": "Run: playwright install firefox",
-            }
+            return {"ok": False, "error": f"Failed to create page ({self.engine}): {e}"}
 
         # Build editor URL
         fragment = "edit"
@@ -383,6 +409,26 @@ class BrowserSession:
             else:
                 await loc.type(text, timeout=timeout)
             return {"ok": True, "selector": selector, "length": len(text)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def insert_text(self, selector: str, text: str, *, nth: int = 0) -> dict[str, Any]:
+        """Click element, select all, insert text as real keyboard input (CM6-safe)."""
+        if not self.running:
+            return {"ok": False, "error": "No active session"}
+        assert self._page
+        try:
+            await self._page.locator(selector).nth(nth).click(timeout=10_000)
+            await self._page.keyboard.press("Control+A")
+            await self._page.evaluate(
+                """([sel, nth, text]) => {
+                    const el = document.querySelectorAll(sel)[nth];
+                    const dt = new DataTransfer();
+                    dt.setData('text/plain', text);
+                    el.dispatchEvent(new ClipboardEvent('paste',
+                        {clipboardData: dt, bubbles: true, cancelable: true}));
+                }""", [selector, nth, text])
+            return {"ok": True, "method": "paste-event", "length": len(text)}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 

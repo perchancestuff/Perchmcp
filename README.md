@@ -49,6 +49,16 @@ playwright install firefox
 The browser-free tools (`pull`, `outline`, `analyze_lists`, `edit_list`, etc.)
 work without Playwright.
 
+### Termux (Android, live mode on-phone)
+
+Stock Firefox cannot drive Playwright; headless Firefox hangs on Termux. Chromium works. perch auto-detects Termux, sets PLAYWRIGHT_NODEJS_PATH / PLAYWRIGHT_BROWSERS_PATH, and fails over Firefox -> system Chromium:
+
+    pkg install x11-repo
+    pkg install chromium nodejs
+    pip install playwright   # do NOT run playwright install
+
+Override binary with PERCH_BROWSER_PATH=/path/to/chromium.
+
 ## Run
 
 ```bash
