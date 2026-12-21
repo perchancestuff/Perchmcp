@@ -117,7 +117,7 @@ A sample config is included in this repo as `claude_desktop_config.json`.
 `start` · `status` · `stop` · `navigate` · `read_live` · `write_live` · `patch_live` · `refresh`
 
 ### UI
-`eval_js` · `click` · `type_text` · `shot` · `batch`
+`eval_js` · `click` · `type_text` · `shot` · `batch` · `console_errors`
 
 ### Meta
 `help_tools`
@@ -139,10 +139,10 @@ A sample config is included in this repo as `claude_desktop_config.json`.
 - [x] Workspace-first workflow
 - [x] Live start / eval / click / shot / batch
 - [ ] Full Cloudflare recovery ladder + engine failover matrix
-- [ ] Hardened live pane write (beyond CodeMirror/textarea heuristics)
+- [x] Hardened live pane write (verified live read-back, fails loud on mismatch)
 - [ ] src/ upload + delete with integrity checks
 - [ ] Public upload helper with expiry
-- [ ] Console/error stream via CDP from session start
+- [x] Console/error stream from session start (Playwright console/pageerror listeners, pre-navigation)
 
 ## Security
 

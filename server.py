@@ -438,6 +438,11 @@ async def refresh(mode: str = "hot") -> str:
 
 
 @mcp.tool()
+async def console_errors() -> str:
+    """Console + page errors captured since session start (pre-navigation listeners)."""
+    return json.dumps(await EDITOR.console_errors(), ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
 async def eval_js(js: str, frame: str = "page") -> str:
     """
     Evaluate JavaScript in the live page.

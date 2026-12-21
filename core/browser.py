@@ -39,6 +39,8 @@ class BrowserSession:
         self.collab_key: str | None = None
         self.started_at: float | None = None
         self.last_error: str | None = None
+        self.console_log: list[dict[str, Any]] = []
+        self.page_errors: list[dict[str, Any]] = []
 
     @property
     def running(self) -> bool:
@@ -109,6 +111,7 @@ class BrowserSession:
                 ),
             )
             self._page = await self._context.new_page()
+            self._attach_console_listeners()
         except Exception as e:
             await self.stop()
             return {
@@ -186,6 +189,50 @@ class BrowserSession:
         if last_err:
             raise TimeoutError(f"Editor not ready: {last_err}")
         raise TimeoutError("Editor selectors never appeared")
+
+    def _attach_console_listeners(self) -> None:
+        """Capture console + page errors from session start (pre-navigation)."""
+        if not self._page:
+            return
+        self.console_log.clear()
+        self.page_errors.clear()
+
+        def on_console(msg: Any) -> None:
+            try:
+                loc = msg.location or {}
+            except Exception:
+                loc = {}
+            self.console_log.append({
+                "ts": time.time(), "type": msg.type,
+                "text": str(msg.text)[:2000],
+                "url": loc.get("url"), "line": loc.get("lineNumber"),
+            })
+            del self.console_log[:-500]
+
+        def on_pageerror(err: Any) -> None:
+            self.page_errors.append({"ts": time.time(), "error": str(err)[:2000]})
+            del self.page_errors[:-500]
+
+        def on_requestfailed(req: Any) -> None:
+            self.page_errors.append({
+                "ts": time.time(), "error": f"requestfailed: {req.url} {req.failure}",
+            })
+            del self.page_errors[:-500]
+
+        self._page.on("console", on_console)
+        self._page.on("pageerror", on_pageerror)
+        self._page.on("requestfailed", on_requestfailed)
+
+    def console_snapshot(self, clear: bool = False) -> dict[str, Any]:
+        snap = {
+            "console": list(self.console_log),
+            "page_errors": list(self.page_errors),
+            "console_count": len(self.console_log),
+            "error_count": len(self.page_errors),
+        }
+        if clear:
+            self.console_log.clear(); self.page_errors.clear()
+        return snap
 
     async def stop(self) -> dict[str, Any]:
         errors = []

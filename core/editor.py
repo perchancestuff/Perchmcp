@@ -144,12 +144,31 @@ class LiveEditor:
 
         res = await self.session.evaluate(js, frame="page")
         if res.get("ok") and isinstance(res.get("result"), dict) and res["result"].get("ok"):
+            method = res["result"].get("method")
+            want = content.replace("\r\n", "\n").rstrip("\n")
+            verified, verify_source, actual_len = False, None, None
+            for _ in range(3):
+                back = await self.read_live_pane(pane)
+                verify_source = back.get("source")
+                if back.get("ok") and verify_source == "live":
+                    actual = str(back.get("content", "")).replace("\r\n", "\n").rstrip("\n")
+                    actual_len = len(actual)
+                    verified = actual == want
+                    if verified:
+                        break
             return {
-                "ok": True,
+                "ok": verified,
                 "source": "live+workspace",
                 "pane": pane,
-                "method": res["result"].get("method"),
+                "method": method,
                 "ms": res.get("ms"),
+                "verified": verified,
+                "verify_source": verify_source,
+                "expected_chars": len(want),
+                "actual_chars": actual_len,
+                "workspace_updated": bool(name),
+                **({} if verified else {"error": "Live write did not verify on read-back",
+                    "hint": "Workspace copy is correct. Live pane may have normalized, truncated, or rejected the write."}),
             }
 
         return {
@@ -253,7 +272,7 @@ class LiveEditor:
         }
 
     async def console_errors(self) -> dict[str, Any]:
-        """Collect recent page errors via evaluate (limited without CDP listeners)."""
+        """Return console + page errors captured since session start."""
         if not self.session.running:
             return {"ok": False, "error": "No active session"}
         js = """(() => {
@@ -264,8 +283,9 @@ class LiveEditor:
             };
         })()"""
         res = await self.session.evaluate(js)
+        snap = self.session.console_snapshot()
         return {
             "ok": True,
-            "note": "Full console capture requires CDP listeners started at session begin. Basic page probe only.",
             "page": res.get("result"),
+            **snap,
         }
