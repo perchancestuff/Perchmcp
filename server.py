@@ -24,6 +24,7 @@ from core.api import PerchanceAPI
 from core.browser import BrowserSession
 from core.dsl import PerchanceDSL
 from core.editor import LiveEditor
+from core.upload import upload_public as _upload_public
 from core.workspace import Workspace
 
 # ---------------------------------------------------------------------------
@@ -582,15 +583,39 @@ async def help_tools() -> str:
             "main.pjs is Perchance DSL, not JavaScript",
             "Never put secrets in generators (they are public)",
             "Collab keys are credentials — pass as args only",
-            "Firefox is the default live engine",
+            "Live start runs Cloudflare ladder unless engine+headed forced",
         ],
         "roadmap": [
-            "CF recovery ladder + engine failover",
-            "Hardened live pane writes",
-            "src upload/delete + public upload",
-        ],
+                        "Hardened live pane writes",
+                    ],
     }
     return json.dumps(guide, indent=2)
+
+
+@mcp.tool()
+async def upload_public(
+    path: str | None = None,
+    content: str | None = None,
+    filename: str | None = None,
+    expiry: str = "24h",
+) -> str:
+    """Upload a file or text to a public URL that auto-expires (Litterbox).
+
+    expiry: 1h | 12h | 24h | 72h. Give exactly one of path / content.
+    Anyone with the URL can fetch it until expiry; never upload secrets.
+    """
+    if bool(path) == bool(content):
+        return _err("Give exactly one of path / content")
+    try:
+        if path:
+            fp = Path(path).expanduser()
+            data, name = fp.read_bytes(), filename or fp.name
+        else:
+            data, name = content.encode(), filename or "file.txt"
+        result = await _upload_public(data, name, expiry)
+    except Exception as e:
+        return _err(str(e))
+    return json.dumps(result, ensure_ascii=False, indent=2)
 
 
 def main() -> None:

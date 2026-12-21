@@ -156,7 +156,7 @@ Writes/deletes are sha256-verified by read-back and default to `save=False` (loc
 - [x] Full Cloudflare recovery ladder + engine failover matrix (primary -> primary headed -> alt engine headed -> alt headless; `ladder_attempts` in start result; explicit engine+headed = single attempt)
 - [x] Hardened live pane write (verified live read-back, fails loud on mismatch)
 - [x] src/ upload + delete with integrity checks (sha256-verified read-back, `init_src_draft` for non-owned generators, `save=False` by default)
-- [ ] Public upload helper with expiry
+- [x] Public upload helper with expiry (`upload_public` -> Litterbox, 1h/12h/24h/72h, sha256 + expires_at returned)
 - [x] Console/error stream from session start (Playwright console/pageerror listeners, pre-navigation)
 
 ## Security
