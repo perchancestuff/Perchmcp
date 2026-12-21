@@ -23,32 +23,77 @@ Nightomaru’s Node MCP proved the category. perch is the next step: Python-nati
 ## Install
 
 ```bash
+git clone https://github.com/perchancestuff/Perchmcp.git
+cd Perchmcp
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+```
+
+> **Do not upgrade `mcp` past v1.** `requirements.txt` pins `mcp==1.30.0`.
+> mcp v2 renamed/moved `FastMCP` and breaks this import:
+>
+> ```python
+> from mcp.server.fastmcp import FastMCP
+> ```
+>
+> If you see `ModuleNotFoundError: No module named 'mcp'`, you are almost
+> certainly running the wrong Python. Use the venv Python (see below).
+
+Optional, only for the live-editor tools:
+
+```bash
 playwright install firefox
 ```
+
+The browser-free tools (`pull`, `outline`, `analyze_lists`, `edit_list`, etc.)
+work without Playwright.
 
 ## Run
 
 ```bash
-python server.py
+.venv/bin/python server.py         # Windows: .venv\Scripts\python server.py
+```
+
+perch is a **stdio MCP server**. Run directly in a terminal it will sit and
+wait for an MCP client to talk to it. That is normal — it has not hung.
+Press `Ctrl+C` to stop it.
+
+Verify the install first if anything looks off:
+
+```bash
+.venv/bin/python -c "from mcp.server.fastmcp import FastMCP; print('mcp ok')"
 ```
 
 ### MCP client (Claude Desktop / Cursor / etc.)
+
+Point `command` at the **venv Python**, not system `python`:
 
 ```json
 {
   "mcpServers": {
     "perch": {
-      "command": "python",
-      "args": ["/path/to/perch/server.py"]
+      "command": "/path/to/Perchmcp/.venv/bin/python",
+      "args": ["/path/to/Perchmcp/server.py"]
     }
   }
 }
 ```
 
-Point `command` at the venv Python if needed: `/path/to/perch/.venv/bin/python`.
+Windows:
+
+```json
+{
+  "mcpServers": {
+    "perch": {
+      "command": "C:\\path\\to\\Perchmcp\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\Perchmcp\\server.py"]
+    }
+  }
+}
+```
+
+A sample config is included in this repo as `claude_desktop_config.json`.
 
 ## Agent recipe
 
