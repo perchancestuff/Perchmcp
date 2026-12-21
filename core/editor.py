@@ -318,3 +318,119 @@ class LiveEditor:
             "page": res.get("result"),
             **snap,
         }
+
+    async def _src_eval(self, js: str) -> dict[str, Any]:
+        if not self.session.running:
+            return {"ok": False, "error": "No live session. Call start first."}
+        res = await self.session.evaluate(js, frame="page")
+        err = str(res.get("error") or "")
+        if "Cannot convert undefined or null" in err or "reading '" in err and "null" in err:
+            return {"ok": True, "result": {"ok": False,
+                    "error": "srcState not initialized for this generator (no draft/working set)",
+                    "hint": "Call init_src_draft first, or open a generator you own / collab-edit."}}
+        return res
+
+    async def init_src_draft(self) -> dict[str, Any]:
+        """Initialize srcState working set (new local draft if none). No server save."""
+        res = await self._src_eval("""async () => {
+            const ss = window.srcState;
+            if (!ss) return {ok:false, error:'window.srcState missing'};
+            await ss.ready();
+            let created = false;
+            if (!ss.getDraftId()) { await ss.newDraft(); await ss.ready(); created = true; }
+            return {ok:true, created, draft_id: ss.getDraftId(),
+                    generator: ss.generatorName(), files: ss.list()};
+        }""")
+        return res.get("result") or {"ok": False, "error": res.get("error")}
+
+    async def list_src_live(self) -> dict[str, Any]:
+        res = await self._src_eval("""async () => {
+            const ss = window.srcState;
+            if (!ss) return {ok:false, error:'window.srcState missing'};
+            return {ok:true, files: ss.list(),
+                    file_count: typeof ss.fileCount==='function' ? ss.fileCount() : ss.fileCount,
+                    total_bytes: typeof ss.totalBytes==='function' ? ss.totalBytes() : ss.totalBytes,
+                    has_pending: typeof ss.hasPending==='function' ? ss.hasPending() : ss.hasPending,
+                    is_dirty: typeof ss.isDirty==='function' ? ss.isDirty() : ss.isDirty};
+        }""")
+        return res.get("result") or {"ok": False, "error": res.get("error")}
+
+    async def read_src_live(self, path: str) -> dict[str, Any]:
+        import base64, hashlib, json
+        res = await self._src_eval(f"""async () => {{
+            const ss = window.srcState;
+            if (!ss) return {{ok:false, error:'window.srcState missing'}};
+            const data = await ss.readFile({json.dumps(path)});
+            if (data == null) return {{ok:false, error:'not found'}};
+            let bytes;
+            if (typeof data === 'string') bytes = new TextEncoder().encode(data);
+            else if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
+            else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+            else if (data.bytes) bytes = new Uint8Array(data.bytes);
+            else return {{ok:false, error:'unknown readFile type: ' + Object.prototype.toString.call(data),
+                          keys: Object.keys(data).slice(0,20)}};
+            let bin=''; for (let i=0;i<bytes.length;i+=8192)
+                bin += String.fromCharCode(...bytes.subarray(i,i+8192));
+            return {{ok:true, size:bytes.length, b64:btoa(bin)}};
+        }}""")
+        out = res.get("result") or {"ok": False, "error": res.get("error")}
+        if out.get("ok"):
+            raw = base64.b64decode(out.pop("b64"))
+            out["path"] = path
+            out["sha256"] = hashlib.sha256(raw).hexdigest()
+            try:
+                out["content"] = raw.decode("utf-8"); out["binary"] = False
+            except UnicodeDecodeError:
+                out["content_b64"] = base64.b64encode(raw).decode(); out["binary"] = True
+        return out
+
+    async def write_src_live(self, path: str, content: str | None = None,
+                             content_b64: str | None = None, save: bool = False) -> dict[str, Any]:
+        import base64, hashlib, json
+        if content is not None:
+            raw = content.encode("utf-8")
+        elif content_b64 is not None:
+            raw = base64.b64decode(content_b64)
+        else:
+            return {"ok": False, "error": "content or content_b64 required"}
+        b64 = base64.b64encode(raw).decode()
+        res = await self._src_eval(f"""async () => {{
+            const ss = window.srcState;
+            if (!ss) return {{ok:false, error:'window.srcState missing'}};
+            const bin = atob({json.dumps(b64)});
+            const bytes = new Uint8Array(bin.length);
+            for (let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+            await ss.writeFile({json.dumps(path)}, bytes);
+            let saved = false;
+            if ({str(save).lower()}) {{ await ss.prepareForSave(); saved = true; }}
+            return {{ok:true, saved, entry: ss.list()[{json.dumps(path)}] || null}};
+        }}""")
+        out = res.get("result") or {"ok": False, "error": res.get("error")}
+        if not out.get("ok"):
+            return out
+        back = await self.read_src_live(path)
+        want = hashlib.sha256(raw).hexdigest()
+        verified = back.get("ok") and back.get("sha256") == want
+        return {"ok": bool(verified), "path": path, "size": len(raw),
+                "sha256": want, "verified": bool(verified),
+                "saved": out.get("saved"), "entry": out.get("entry"),
+                **({} if verified else {"error": "src write did not verify on read-back",
+                                         "actual_sha256": back.get("sha256")})}
+
+    async def delete_src_live(self, path: str, save: bool = False) -> dict[str, Any]:
+        import json
+        res = await self._src_eval(f"""async () => {{
+            const ss = window.srcState;
+            if (!ss) return {{ok:false, error:'window.srcState missing'}};
+            const existed = !!ss.list()[{json.dumps(path)}];
+            await ss.deleteFile({json.dumps(path)});
+            let saved = false;
+            if ({str(save).lower()}) {{ await ss.prepareForSave(); saved = true; }}
+            return {{ok:true, existed, saved, present_after: !!ss.list()[{json.dumps(path)}]}};
+        }}""")
+        out = res.get("result") or {"ok": False, "error": res.get("error")}
+        if out.get("ok"):
+            out["path"] = path
+            out["verified"] = not out.get("present_after")
+            out["ok"] = bool(out["verified"])
+        return out

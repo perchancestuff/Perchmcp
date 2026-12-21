@@ -413,6 +413,37 @@ async def write_live(pane: str, content: str) -> str:
 
 
 @mcp.tool()
+async def init_src_draft() -> str:
+    """Initialize live src/ working set (local draft if none). Required before src tools on generators you don't own. No server save."""
+    return json.dumps(await EDITOR.init_src_draft(), ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def list_src_live() -> str:
+    """List src/ files in live editor session (window.srcState)."""
+    return json.dumps(await EDITOR.list_src_live(), ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def read_src_live(path: str) -> str:
+    """Read a src/ file from live session, with sha256."""
+    data = await EDITOR.read_src_live(path)
+    if isinstance(data.get("content"), str) and len(data["content"]) > 60_000:
+        data["content"] = data["content"][:60_000] + "\n/* truncated */"
+        data["truncated"] = True
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def write_src_live(path: str, content: str | None = None,
+                         content_b64: str | None = None, save: bool = False) -> str:
+    """Write src/ file in live session, verified by sha256 read-back. save=True uploads pending via prepareForSave."""
+    return json.dumps(await EDITOR.write_src_live(path, content, content_b64, save=save),
+                      ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def delete_src_live(path: str, save: bool = False) -> str:
+    """Delete src/ file in live session, verified absent from list."""
+    return json.dumps(await EDITOR.delete_src_live(path, save=save), ensure_ascii=False, indent=2)
+
+@mcp.tool()
 async def patch_live(
     pane: str,
     old_string: str,

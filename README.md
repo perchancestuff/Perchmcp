@@ -126,6 +126,11 @@ A sample config is included in this repo as `claude_desktop_config.json`.
 ### Live session
 `start` · `status` · `stop` · `navigate` · `read_live` · `write_live` · `patch_live` · `refresh`
 
+### Live src/ files
+`init_src_draft` · `list_src_live` · `read_src_live` · `write_src_live` · `delete_src_live`
+
+Writes/deletes are sha256-verified by read-back and default to `save=False` (local draft only, nothing persisted server-side). On generators you don't own, `srcState` has no working set until you call `init_src_draft` first.
+
 ### UI
 `eval_js` · `click` · `type_text` · `shot` · `batch` · `console_errors`
 
@@ -150,7 +155,7 @@ A sample config is included in this repo as `claude_desktop_config.json`.
 - [x] Live start / eval / click / shot / batch
 - [ ] Full Cloudflare recovery ladder + engine failover matrix
 - [x] Hardened live pane write (verified live read-back, fails loud on mismatch)
-- [ ] src/ upload + delete with integrity checks
+- [x] src/ upload + delete with integrity checks (sha256-verified read-back, `init_src_draft` for non-owned generators, `save=False` by default)
 - [ ] Public upload helper with expiry
 - [x] Console/error stream from session start (Playwright console/pageerror listeners, pre-navigation)
 
