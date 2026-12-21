@@ -351,18 +351,18 @@ async def diff_local(name: str, pane: str, new_content: str, context: int = 2) -
 async def start(
     name: str,
     collab_key: str | None = None,
-    headed: bool = False,
-    engine: str = "firefox",
+    headed: bool | None = None,
+    engine: str | None = None,
     force: bool = False,
     width: int = 1500,
     height: int = 900,
 ) -> str:
     """
     Start live Playwright session on the generator editor.
-    Default engine=firefox (best vs Cloudflare on Perchance subdomains).
-    Use headed=True if headless is challenged.
+    Default: Cloudflare recovery ladder (primary -> headed -> alt engine).
+    Pass engine+headed explicitly to force a single attempt.
     """
-    if engine not in ("firefox", "chromium", "chrome", "webkit"):
+    if engine is not None and engine not in ("firefox", "chromium", "chrome", "webkit"):
         return _err(f"Unsupported engine '{engine}'")
     result = await SESSION.start(
         name,

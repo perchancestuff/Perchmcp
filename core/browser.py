@@ -50,7 +50,43 @@ class BrowserSession:
     def running(self) -> bool:
         return self._page is not None and not self._page.is_closed()
 
-    async def start(
+    async def start(self, name: str, *, collab_key=None, force=False,
+                    width=1500, height=900, headed=None, engine=None):
+        """Cloudflare recovery ladder + engine failover matrix."""
+        primary = engine or self.engine
+        p_headed = self.headed if headed is None else headed
+        alt = "firefox" if primary == "chromium" else "chromium"
+        if engine is not None and headed is not None:
+            matrix = [(primary, p_headed)]
+        else:
+            matrix = [(primary, p_headed), (primary, True),
+                      (alt, True), (alt, False)]
+        seen, attempts, result = set(), [], {}
+        for eng, hd in matrix:
+            if (eng, hd) in seen: continue
+            seen.add((eng, hd))
+            result = await self._start_once(
+                name, collab_key=collab_key, force=force or bool(attempts),
+                width=width, height=height, headed=hd, engine=eng,
+                _no_fallback=True)
+            cf = bool(result.get("cloudflare_challenge")) or \
+                "cloudflare" in str(result.get("error", "")).lower()
+            attempts.append({"engine": eng, "headed": hd,
+                             "ok": bool(result.get("ok")) and not cf,
+                             "cloudflare_challenge": cf,
+                             "error": result.get("error")})
+            if attempts[-1]["ok"]:
+                break
+            await self.stop()
+        result["ladder_attempts"] = attempts
+        if not attempts[-1]["ok"]:
+            result["ok"] = False
+            result.setdefault("hint",
+                "All ladder attempts failed; persistent profile may need "
+                "a manual headed pass to earn cf_clearance.")
+        return result
+
+    async def _start_once(
         self,
         name: str,
         *,
@@ -60,6 +96,7 @@ class BrowserSession:
         height: int = 900,
         headed: bool | None = None,
         engine: EngineName | None = None,
+        _no_fallback: bool = False,
     ) -> dict[str, Any]:
         """
         Launch browser and open the generator editor.
@@ -110,7 +147,7 @@ class BrowserSession:
         sys_chromium = (os.environ.get("PERCH_BROWSER_PATH")
             or shutil.which("chromium-browser") or shutil.which("chromium")
             or shutil.which("google-chrome"))
-        if sys_chromium and "chromium" not in candidates:
+        if sys_chromium and not _no_fallback and "chromium" not in candidates:
             candidates.append("chromium")
         errors, launched = [], False
         for cand in candidates:
@@ -188,13 +225,7 @@ class BrowserSession:
     async def _wait_for_editor(self, timeout_ms: int = 45_000) -> None:
         """Best-effort wait until the editor UI is present."""
         assert self._page
-        selectors = [
-            "textarea",
-            "[contenteditable='true']",
-            "#listsEditor",
-            ".CodeMirror",
-            "iframe",
-        ]
+        selectors = [".cm-content", "#listsEditor", ".CodeMirror"]
         deadline = time.perf_counter() + timeout_ms / 1000
         last_err = None
         while time.perf_counter() < deadline:
@@ -208,16 +239,18 @@ class BrowserSession:
             # Cloudflare challenge detection
             content = ""
             try:
-                content = (await self._page.content())[:3000].lower()
+                content = (await self._page.content())[:20000].lower()
             except Exception:
                 pass
-            if "just a moment" in content or "cf-browser-verification" in content:
+            if any(m in content for m in ("just a moment","cf-browser-verification",
+                    "challenges.cloudflare.com","cf-chl","_cf_chl_opt",
+                    "checking your browser","verify you are human")):
                 await asyncio.sleep(2.0)
                 continue
             await asyncio.sleep(0.4)
         if last_err:
             raise TimeoutError(f"Editor not ready: {last_err}")
-        raise TimeoutError("Editor selectors never appeared")
+        raise TimeoutError("Editor selectors never appeared (cloudflare_challenge possible)")
 
     def _attach_console_listeners(self) -> None:
         """Capture console + page errors from session start (pre-navigation)."""
@@ -318,7 +351,8 @@ class BrowserSession:
             except Exception:
                 pass
             base["cloudflare_challenge"] = (
-                "just a moment" in body_snip or "checking your browser" in body_snip
+                any(m in body_snip or m in title.lower() for m in
+                ("just a moment","checking your browser","verify you are human"))
             )
         except Exception as e:
             base["probe_error"] = str(e)
