@@ -134,6 +134,9 @@ Writes/deletes are sha256-verified by read-back and default to `save=False` (loc
 ### UI
 `eval_js` · `click` · `type_text` · `shot` · `batch` · `console_errors`
 
+### Sharing
+`upload_public` — file or text to a public Litterbox URL, auto-expires 1h/12h/24h/72h, returns sha256 + expires_at. Anyone with link can fetch; no secrets.
+
 ### Meta
 `help_tools`
 
