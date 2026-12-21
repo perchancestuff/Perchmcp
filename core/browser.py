@@ -124,8 +124,15 @@ class BrowserSession:
                     kwargs["executable_path"] = sys_chromium
                     args += ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
                 kwargs["args"] = args
+            profile = self.workspace / f"profile-{cand}"
+            profile.mkdir(parents=True, exist_ok=True)
+            kwargs["viewport"] = {"width": width, "height": height}
+            if cand == "firefox":
+                kwargs["user_agent"] = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) "
+                                        "Gecko/20100101 Firefox/121.0")
             try:
-                self._browser = await launcher.launch(**kwargs)
+                self._context = await launcher.launch_persistent_context(str(profile), **kwargs)
+                self._browser = None
             except Exception as e:
                 errors.append(f"{cand}: {e}"); continue
             self.engine, self._launch_errors, launched = cand, errors, True
@@ -136,11 +143,7 @@ class BrowserSession:
                 "attempts": errors,
                 "hint": "Desktop: playwright install firefox. Termux: pkg install x11-repo chromium nodejs"}
         try:
-            self._context = await self._browser.new_context(
-                viewport={"width": width, "height": height},
-                user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) "
-                    "Gecko/20100101 Firefox/121.0" if self.engine == "firefox" else None))
-            self._page = await self._context.new_page()
+            self._page = self._context.pages[0] if self._context.pages else await self._context.new_page()
             self._attach_console_listeners()
         except Exception as e:
             await self.stop()
