@@ -167,7 +167,7 @@ Nightomaru's Node MCP proved the category. perch is the Python-native, DSL-aware
 
 ## Attribution
 
-perch is created and maintained by **PrimalCore** ([@perchancestuff](https://github.com/perchancestuff)).
+perch is created and maintained by **Perchmcp** ([@perchancestuff](https://github.com/perchancestuff)).
 Mirrors, forks, and derivative works must keep the `LICENSE` and `NOTICE`
 files and credit the original project by name with a link to
 https://github.com/perchancestuff/Perchmcp
