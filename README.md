@@ -77,7 +77,7 @@ Verify the install first if anything looks off:
 
 Smoke-test stdio handshake: send initialize + notifications/initialized
 + tools/list JSON-RPC lines, hold stdin open ~6s; expect serverInfo
-name perch and 39 tools. Workspace dirs are cwd-relative: set client
+name perch and 41 tools. Workspace dirs are cwd-relative: set client
 cwd to repo root if supported, so pulls land in one place.
 
 ### MCP client (Claude Desktop / Cursor / etc.)
@@ -178,6 +178,18 @@ otherwise revert unsaved pane edits.
 ### Sharing
 `upload_public` — file or text to a public Litterbox URL, auto-expires 1h/12h/24h/72h, returns sha256 + expires_at. Anyone with link can fetch; no secrets.
 
+### AI plugins (live generator)
+`generate_image` · `generate_text`
+
+Call Perchance's own AI plugins inside the live generator's runtime frame.
+The generator must import them in its lists pane
+(`generateImage = {import:text-to-image-plugin}`,
+`generateText = {import:ai-text-plugin}`); if missing, the tool errors with
+the exact import line to add. `generate_image` saves the PNG under
+`.perchance-workspace/<name>/generated/` and returns path/bytes/sha256/inputs
+(dataUrl is not returned). `generate_text` takes `instruction` plus optional
+`start_with` / `stop_sequences`.
+
 ### Meta
 `help_tools`
 
@@ -202,6 +214,7 @@ otherwise revert unsaved pane edits.
 - [x] src/ upload + delete with integrity checks (sha256-verified read-back, `init_src_draft` for non-owned generators, `save=False` by default)
 - [x] Public upload helper with expiry (`upload_public` -> Litterbox, 1h/12h/24h/72h, sha256 + expires_at returned)
 - [x] diff_src / push_all one-plan sync (panes+src, dry-run default, post-save verification)
+- [x] generate_image / generate_text via Perchance AI plugins in live generator frame
 - [x] Console/error stream from session start (Playwright console/pageerror listeners, pre-navigation)
 
 ## Security

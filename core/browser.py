@@ -367,12 +367,14 @@ class BrowserSession:
         try:
             target = self._page
             if frame in ("preview", "iframe", "output"):
-                frames = self._page.frames
-                # Prefer non-main frames
-                for f in frames:
-                    if f != self._page.main_frame:
-                        target = f
-                        break
+                frames = [f for f in self._page.frames
+                          if f != self._page.main_frame]
+                # Generator runtime lives on a hashed perchance.org
+                # subdomain frame; skip about:srcdoc helper frames.
+                target = next((f for f in frames
+                               if f.url.startswith("http")
+                               and "perchance.org" in f.url),
+                              frames[0] if frames else target)
             result = await target.evaluate(js)
             return {
                 "ok": True,

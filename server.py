@@ -783,6 +783,86 @@ async def batch(steps_json: str) -> str:
 # ===========================================================================
 
 
+
+@mcp.tool()
+async def generate_image(prompt: str, resolution: str = "512x512",
+                         negative_prompt: str = "", seed: int = -1,
+                         guidance_scale: float = 7.0,
+                         filename: str = "") -> str:
+    """Generate an image via Perchance text-to-image-plugin, save PNG locally.
+
+    Needs a live session on a generator importing the plugin, e.g.
+    `generateImage = {import:text-to-image-plugin}` in its lists pane.
+    Resolution: 512x512, 512x768, or 768x512. Saves under
+    .perchance-workspace/<name>/generated/ and returns path + sha256;
+    the dataUrl itself is not returned (too large).
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start on a generator that "
+                    "imports text-to-image-plugin first.")
+    opts = {"prompt": prompt, "resolution": resolution, "seed": seed,
+            "guidanceScale": guidance_scale}
+    if negative_prompt:
+        opts["negativePrompt"] = negative_prompt
+    js = f"""async () => {{
+        const fn = (window.root || {{}}).generateImage || (window.root || {{}}).image;
+        if (typeof fn !== 'function')
+            return {{ok:false, error:'root.generateImage missing: add '
+                + 'generateImage = {{import:text-to-image-plugin}} to lists pane, save, refresh'}};
+        const r = await fn({json.dumps(opts)});
+        return {{ok:true, dataUrl: r.dataUrl || String(r), inputs: r.inputs || null}};
+    }}"""
+    res = await SESSION.evaluate(js, frame="preview")
+    r = res.get("result") or {}
+    if not res.get("ok") or not r.get("ok"):
+        return _err("generate_image failed", detail=r.get("error") or res.get("error"))
+    data_url = r.get("dataUrl") or ""
+    if "," not in data_url:
+        return _err("Plugin returned no dataUrl", inputs=r.get("inputs"))
+    raw = base64.b64decode(data_url.split(",", 1)[1])
+    name = SESSION.generator_name or "unknown"
+    out_dir = WORKSPACE.root / name / "generated"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fname = filename or f"img_{int(time.time())}.png"
+    if Path(fname).name != fname:
+        return _err("filename must be a plain file name")
+    out = out_dir / fname
+    out.write_bytes(raw)
+    return _ok(path=str(out), bytes=len(raw),
+               sha256=hashlib.sha256(raw).hexdigest(), inputs=r.get("inputs"))
+
+@mcp.tool()
+async def generate_text(instruction: str, start_with: str = "",
+                        stop_sequences: list[str] | None = None) -> str:
+    """Generate text via Perchance ai-text-plugin in the live generator.
+
+    Needs a live session on a generator importing the plugin, e.g.
+    `generateText = {import:ai-text-plugin}` in its lists pane.
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start on a generator that "
+                    "imports ai-text-plugin first.")
+    opts: dict[str, Any] = {"instruction": instruction}
+    if start_with:
+        opts["startWith"] = start_with
+    if stop_sequences:
+        opts["stopSequences"] = stop_sequences
+    js = f"""async () => {{
+        const root = window.root || {{}};
+        const fn = root.generateText || root.ai || root.aiText;
+        if (typeof fn !== 'function')
+            return {{ok:false, error:'root.generateText missing: add '
+                + 'generateText = {{import:ai-text-plugin}} to lists pane, save, refresh'}};
+        const r = await fn({json.dumps(opts)});
+        return {{ok:true, text: String(r), textProp: r.text || null,
+                 generatedText: r.generatedText || null}};
+    }}"""
+    res = await SESSION.evaluate(js, frame="preview")
+    r = res.get("result") or {}
+    if not res.get("ok") or not r.get("ok"):
+        return _err("generate_text failed", detail=r.get("error") or res.get("error"))
+    return _ok(text=r.get("generatedText") or r.get("textProp") or r.get("text"))
+
 @mcp.tool()
 async def help_tools() -> str:
     """Operating guide for perch — the Perchance MCP server."""
@@ -793,6 +873,7 @@ async def help_tools() -> str:
         "live_session": "start → status → read_live / write_live / patch_live / refresh",
         "src_files": "pull (include_src) → diff_src → push_src / push_all (dry_run first, delete=true for remote deletes)",
         "push": "push_all syncs panes+src in one plan; push_src is src only; both verify after save",
+        "ai_plugins": "generate_image / generate_text call Perchance plugins in the live generator (gen must import text-to-image-plugin / ai-text-plugin)",
         "ui_test": "click / type_text / eval_js / shot / batch",
         "rules": [
             "Workspace is source of truth; live apply is optional push",
