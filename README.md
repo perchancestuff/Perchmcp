@@ -2,7 +2,7 @@
 
 **The MCP server for [Perchance.org](https://perchance.org) generators.**
 
-Pull a generator's source without a browser, edit it on disk with structure-aware tools, push it back live, save it for real, and even call Perchance's own AI text/image plugins, all from your MCP client. 45 tools, Python, stdio.
+Pull a generator's source without a browser, edit it on disk with structure-aware tools, push it back live, save it for real, and even call Perchance's own AI text/image plugins, all from your MCP client. 46 tools, Python, stdio.
 
 Built so agents can work long sessions without losing context: **files on disk are the source of truth**, not chat history.
 
@@ -59,7 +59,7 @@ Add image generation to my generator and generate a zebra on an island.
 |---|---|---|
 | Read & analyze | `pull` `fetch_generator` `list_src` `get_src` `workspace_status` `read_local` `outline` `analyze_lists` `grep_source` `find_list` | No |
 | Edit locally | `edit_list` `patch_local` `write_local` `diff_local` `diff_src` | No |
-| Live session | `start` `status` `stop` `navigate` `read_live` `write_live` `patch_live` `refresh` `console_errors` | Yes |
+| Live session | `start` `status` `stop` `navigate` `read_live` `write_live` `patch_live` `copy_lines` `refresh` `console_errors` | Yes |
 | Sync & save | `init_src_draft` `list_src_live` `read_src_live` `write_src_live` `delete_src_live` `push_src` `push_all` `save_live` | Yes |
 | UI automation | `eval_js` `click` `type_text` `press` `snapshot` `wait` `set_viewport` `shot` `batch` | Yes |
 | Perchance AI | `generate_image` `generate_text` | Yes |

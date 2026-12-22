@@ -418,6 +418,45 @@ async def write_live(pane: str, content: str) -> str:
 
 
 @mcp.tool()
+async def copy_lines(start_line: int, end_line: int | None = None,
+                     from_pane: str = "model", to_pane: str = "output",
+                     after_line: int | None = None) -> str:
+    """
+    Copy exact lines (1-indexed, inclusive) from one live pane to another.
+    after_line: insert after that line in to_pane; 0 = top, omitted = append.
+    Byte-exact: line endings and trailing spaces preserved.
+    """
+    for pane in (from_pane, to_pane):
+        if pane not in ("model", "output"):
+            return _err(f"pane must be model|output, got {pane!r}")
+    src = await EDITOR.read_live_pane(from_pane)
+    if not src.get("ok") or not isinstance(src.get("content"), str):
+        return _err(f"could not read {from_pane} pane: {src.get('error')}")
+    lines = src["content"].splitlines(keepends=True)
+    end = end_line if end_line is not None else start_line
+    if not (1 <= start_line <= end <= len(lines)):
+        return _err(f"line range {start_line}-{end} out of bounds, {from_pane} has {len(lines)} lines")
+    chunk = "".join(lines[start_line - 1:end])
+    if chunk and not chunk.endswith("\n"):
+        chunk += "\n"
+    dst = await EDITOR.read_live_pane(to_pane)
+    if not dst.get("ok") or not isinstance(dst.get("content"), str):
+        return _err(f"could not read {to_pane} pane: {dst.get('error')}")
+    dst_lines = dst["content"].splitlines(keepends=True)
+    at = len(dst_lines) if after_line is None else after_line
+    if not (0 <= at <= len(dst_lines)):
+        return _err(f"after_line {at} out of bounds, {to_pane} has {len(dst_lines)} lines")
+    if at > 0 and dst_lines[at - 1] and not dst_lines[at - 1].endswith("\n"):
+        dst_lines[at - 1] += "\n"
+    new_content = "".join(dst_lines[:at]) + chunk + "".join(dst_lines[at:])
+    written = await EDITOR.write_live_pane(to_pane, new_content)
+    return json.dumps({"ok": bool(written.get("ok", True)),
+                       "copied_lines": end - start_line + 1,
+                       "from": f"{from_pane}:{start_line}-{end}",
+                       "to": f"{to_pane} after line {at}",
+                       "preview": chunk[:300]}, ensure_ascii=False, indent=2)
+
+@mcp.tool()
 async def init_src_draft() -> str:
     """Initialize live src/ working set (local draft if none). Required before src tools on generators you don't own. No server save."""
     return json.dumps(await EDITOR.init_src_draft(), ensure_ascii=False, indent=2)
@@ -757,63 +796,127 @@ async def wait(selector: str | None = None, text: str | None = None,
     return json.dumps(await SESSION.wait(selector=selector, text=text, ms=ms, timeout=timeout),
                       ensure_ascii=False, indent=2)
 
+BATCH_ACTIONS = {
+    "click":    ({"selector": str}, {"nth": int}),
+    "type":     ({"selector": str, "text": str}, {"clear": bool}),
+    "eval":     ({"js": str}, {"frame": str}),
+    "wait_ms":  ({}, {"ms": int}),
+    "wait":     ({}, {"selector": str, "text": str, "ms": int, "timeout": int}),
+    "press":    ({"key": str}, {"selector": str}),
+    "snapshot": ({}, {"frame": str, "limit": int}),
+    "viewport": ({"width": int, "height": int}, {}),
+    "shot":     ({}, {"what": str}),
+    "refresh":  ({}, {"mode": str}),
+    "status":   ({}, {}),
+}
+
+def _validate_batch(steps: Any) -> list[str]:
+    errors = []
+    if not isinstance(steps, list) or not steps:
+        return ["steps_json must be a non-empty JSON array"]
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict):
+            errors.append(f"step {i}: not an object")
+            continue
+        action = step.get("action")
+        if action not in BATCH_ACTIONS:
+            errors.append(f"step {i}: unknown action {action!r}, "
+                          f"valid: {', '.join(sorted(BATCH_ACTIONS))}")
+            continue
+        required, optional = BATCH_ACTIONS[action]
+        for key, typ in required.items():
+            if key not in step:
+                errors.append(f"step {i} ({action}): missing {key!r}")
+            elif not isinstance(step[key], typ) or isinstance(step[key], bool) and typ is int:
+                errors.append(f"step {i} ({action}): {key!r} must be {typ.__name__}")
+        for key, typ in optional.items():
+            if key in step and (not isinstance(step[key], typ)
+                                or isinstance(step[key], bool) and typ is int):
+                errors.append(f"step {i} ({action}): {key!r} must be {typ.__name__}")
+        unknown = set(step) - set(required) - set(optional) - {"action", "continue_on_error"}
+        if unknown:
+            errors.append(f"step {i} ({action}): unknown keys {sorted(unknown)}")
+    return errors
+
+def _truncate(obj: Any, limit: int = 2000) -> Any:
+    if isinstance(obj, str) and len(obj) > limit:
+        return obj[:limit] + f"... [truncated {len(obj) - limit} chars]"
+    if isinstance(obj, dict):
+        return {k: _truncate(v, limit) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_truncate(v, limit) for v in obj]
+    return obj
+
 @mcp.tool()
-async def batch(steps_json: str) -> str:
+async def batch(steps_json: str, timeout_ms: int = 120_000,
+                step_delay_ms: int = 0) -> str:
     """
-    Run a chain of UI actions in one call.
-    steps_json: JSON array of {action, ...args}
-    Actions: click, type, eval, wait_ms, shot, refresh, status
+    Run a chain of UI actions in one call. Whole chain is validated
+    before anything runs; a bad step anywhere means nothing executes.
+    Actions: click, type, eval, wait_ms, wait, press, snapshot,
+    viewport, shot, refresh, status. Per-step continue_on_error: true
+    keeps going after a failure.
     Example:
-      [{"action":"click","selector":"button"},{"action":"wait_ms","ms":500},{"action":"shot"}]
+      [{"action":"snapshot","limit":20},{"action":"click","selector":"button"},
+       {"action":"wait","text":"Done"},{"action":"shot"}]
     """
+    import asyncio
     try:
         steps = json.loads(steps_json)
-        if not isinstance(steps, list):
-            return _err("steps_json must be a JSON array")
     except json.JSONDecodeError as e:
         return _err(f"Invalid JSON: {e}")
+    errors = _validate_batch(steps)
+    if errors:
+        return _err("batch validation failed, nothing ran: " + "; ".join(errors))
+
+    async def run_step(step: dict) -> dict:
+        action = step["action"]
+        if action == "click":
+            return await SESSION.click(step["selector"], nth=step.get("nth", 0))
+        if action == "type":
+            return await SESSION.type_text(step["selector"], step["text"],
+                                           clear=step.get("clear", True))
+        if action == "eval":
+            return await SESSION.evaluate(step["js"], frame=step.get("frame", "page"))
+        if action == "wait_ms":
+            await asyncio.sleep(step.get("ms", 200) / 1000)
+            return {"ok": True, "waited_ms": step.get("ms", 200)}
+        if action == "wait":
+            return await SESSION.wait(selector=step.get("selector"), text=step.get("text"),
+                                      ms=step.get("ms", 0), timeout=step.get("timeout", 15_000))
+        if action == "press":
+            return await SESSION.press(step["key"], selector=step.get("selector"))
+        if action == "snapshot":
+            return await SESSION.snapshot(frame=step.get("frame", "page"),
+                                          limit=step.get("limit", 120))
+        if action == "viewport":
+            return await SESSION.set_viewport(step["width"], step["height"])
+        if action == "shot":
+            return await SESSION.screenshot(what=step.get("what", "editor"))
+        if action == "refresh":
+            return await EDITOR.refresh_preview(mode=step.get("mode", "hot"))
+        return await SESSION.status()
 
     results = []
     t0 = time.perf_counter()
     for i, step in enumerate(steps):
-        action = step.get("action")
+        if (time.perf_counter() - t0) * 1000 > timeout_ms:
+            results.append({"step": i, "action": step["action"],
+                            "result": {"ok": False, "error": f"batch timeout {timeout_ms}ms"}})
+            break
         try:
-            if action == "click":
-                r = await SESSION.click(step["selector"], nth=step.get("nth", 0))
-            elif action == "type":
-                r = await SESSION.type_text(
-                    step["selector"], step["text"], clear=step.get("clear", True)
-                )
-            elif action == "eval":
-                r = await SESSION.evaluate(step["js"], frame=step.get("frame", "page"))
-            elif action == "wait_ms":
-                import asyncio
-
-                await asyncio.sleep(step.get("ms", 200) / 1000)
-                r = {"ok": True, "waited_ms": step.get("ms", 200)}
-            elif action == "shot":
-                r = await SESSION.screenshot(what=step.get("what", "editor"))
-            elif action == "refresh":
-                r = await EDITOR.refresh_preview(mode=step.get("mode", "hot"))
-            elif action == "status":
-                r = await SESSION.status()
-            else:
-                r = {"ok": False, "error": f"Unknown action '{action}'"}
-            results.append({"step": i, "action": action, "result": r})
-            if not r.get("ok", True) and not step.get("continue_on_error"):
-                break
+            r = await asyncio.wait_for(
+                run_step(step),
+                timeout=max(1.0, timeout_ms / 1000 - (time.perf_counter() - t0)))
         except Exception as e:
-            results.append({"step": i, "action": action, "result": {"ok": False, "error": str(e)}})
-            if not step.get("continue_on_error"):
-                break
-
-    return _ok(
-        steps=len(steps),
-        completed=len(results),
-        results=results,
-        ms=int((time.perf_counter() - t0) * 1000),
-    )
-
+            r = {"ok": False, "error": str(e)}
+        results.append({"step": i, "action": step["action"], "result": _truncate(r)})
+        if not r.get("ok", True) and not step.get("continue_on_error"):
+            break
+        if step_delay_ms and i < len(steps) - 1:
+            await asyncio.sleep(step_delay_ms / 1000)
+    return _ok(steps=len(steps), completed=len(results), results=results,
+               ms=int((time.perf_counter() - t0) * 1000))
 
 # ===========================================================================
 # Meta
@@ -954,7 +1057,7 @@ async def upload_public(
 TOOL_GROUPS = [
     ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list"),
     ("Edit locally", "edit_list patch_local write_local diff_local diff_src"),
-    ("Live session", "start status stop navigate read_live write_live patch_live refresh console_errors"),
+    ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live push_src push_all save_live"),
     ("UI automation", "eval_js click type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
