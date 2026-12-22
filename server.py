@@ -140,7 +140,7 @@ async def fetch_generator(name: str) -> str:
     """
     t0 = time.perf_counter()
     try:
-        data = await API.fetch_generator_html(name)
+        data = await API.fetch_generator(name)
         # Truncate huge bodies for MCP transport
         for key in ("modelText", "outputTemplate"):
             if key in data and isinstance(data[key], str) and len(data[key]) > 80_000:
