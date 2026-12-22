@@ -471,6 +471,87 @@ class BrowserSession:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def _get_page(self):
+        for attr in ("page", "_page", "browser_page"):
+            pg = getattr(self, attr, None)
+            if pg is not None:
+                return pg
+        ctx = getattr(self, "context", None) or getattr(self, "_context", None)
+        if ctx is not None and ctx.pages:
+            return ctx.pages[0]
+        return None
+
+    async def snapshot(self, *, frame: str = "page", limit: int = 120) -> dict[str, Any]:
+        """List visible interactive elements with usable selectors."""
+        js = """() => {
+          const els = [...document.querySelectorAll(
+            'a,button,input,textarea,select,[role=button],[onclick]')];
+          const out = [];
+          for (const el of els) {
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+            const style = getComputedStyle(el);
+            if (style.visibility === 'hidden' || style.display === 'none') continue;
+            let sel = el.tagName.toLowerCase();
+            if (el.id) sel += '#' + CSS.escape(el.id);
+            else if (el.className && typeof el.className === 'string')
+              sel += '.' + el.className.trim().split(/\\s+/).slice(0,2).map(c=>CSS.escape(c)).join('.');
+            out.push({
+              selector: sel,
+              tag: el.tagName.toLowerCase(),
+              type: el.getAttribute('type') || undefined,
+              text: (el.innerText || el.value || el.placeholder || '').trim().slice(0, 80),
+              href: el.href || undefined,
+              x: Math.round(r.x), y: Math.round(r.y),
+              w: Math.round(r.width), h: Math.round(r.height),
+            });
+            if (out.length >= LIMIT) break;
+          }
+          return {url: location.href, title: document.title, count: out.length, elements: out};
+        }""".replace("LIMIT", str(int(limit)))
+        return await self.evaluate(js, frame=frame)
+
+    async def press(self, key: str, *, selector: str | None = None) -> dict[str, Any]:
+        page = self._get_page()
+        if page is None:
+            return {"ok": False, "error": "no live page; start a session first"}
+        try:
+            if selector:
+                await page.focus(selector, timeout=10_000)
+            await page.keyboard.press(key)
+            return {"ok": True, "key": key, "selector": selector}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def set_viewport(self, width: int, height: int) -> dict[str, Any]:
+        page = self._get_page()
+        if page is None:
+            return {"ok": False, "error": "no live page; start a session first"}
+        try:
+            await page.set_viewport_size({"width": int(width), "height": int(height)})
+            return {"ok": True, "width": int(width), "height": int(height)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def wait(self, *, selector: str | None = None, ms: int = 0,
+                   text: str | None = None, timeout: int = 15_000) -> dict[str, Any]:
+        page = self._get_page()
+        if page is None:
+            return {"ok": False, "error": "no live page; start a session first"}
+        try:
+            if selector:
+                await page.wait_for_selector(selector, timeout=timeout)
+                return {"ok": True, "waited_for": selector}
+            if text:
+                await page.wait_for_function(
+                    "t => document.body && document.body.innerText.includes(t)",
+                    arg=text, timeout=timeout)
+                return {"ok": True, "waited_for_text": text}
+            await page.wait_for_timeout(int(ms))
+            return {"ok": True, "waited_ms": int(ms)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     async def navigate(self, url: str) -> dict[str, Any]:
         if not self.running:
             return {"ok": False, "error": "No active session"}

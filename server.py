@@ -36,7 +36,7 @@ from core.workspace import Workspace
 
 mcp = FastMCP(
     "perch",
-    log_level="WARNING" if sys.stderr.isatty() else "INFO",
+    log_level="WARNING",
     instructions=(
         "MCP server for reading, analyzing, and live-editing Perchance.org generators. "
         "Prefer pull + local workspace for reads. Use start only when you need live UI, "
@@ -688,8 +688,16 @@ async def refresh(mode: str = "hot") -> str:
 
 @mcp.tool()
 async def console_errors() -> str:
-    """Console + page errors captured since session start (pre-navigation listeners)."""
-    return json.dumps(await EDITOR.console_errors(), ensure_ascii=False, indent=2, default=str)
+    """Console + page errors since session start, plus editor syntax errors."""
+    result = await EDITOR.console_errors()
+    try:
+        syntax = await SESSION.evaluate(
+            "() => window.getEditorSyntaxErrors ? window.getEditorSyntaxErrors() : null")
+        if isinstance(result, dict):
+            result["syntax_errors"] = (syntax.get("result") or []) if isinstance(syntax, dict) else syntax
+    except Exception:
+        pass
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool()
 async def eval_js(js: str, frame: str = "page") -> str:
@@ -721,6 +729,33 @@ async def shot(what: str = "editor", path: str | None = None) -> str:
     """
     return json.dumps(await SESSION.screenshot(path=path, what=what), ensure_ascii=False, indent=2)
 
+
+@mcp.tool()
+async def snapshot(frame: str = "page", limit: int = 120) -> str:
+    """
+    List visible interactive elements (buttons, links, inputs) with
+    selectors you can pass to click/type_text/press.
+    frame: page | preview
+    """
+    return json.dumps(await SESSION.snapshot(frame=frame, limit=limit),
+                      ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
+async def press(key: str, selector: str | None = None) -> str:
+    """Press a key (Enter, Tab, Escape, ArrowDown, ...) optionally focusing selector first."""
+    return json.dumps(await SESSION.press(key, selector=selector), ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def set_viewport(width: int, height: int) -> str:
+    """Resize the live page viewport, e.g. 390x844 for a phone layout check."""
+    return json.dumps(await SESSION.set_viewport(width, height), ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def wait(selector: str | None = None, text: str | None = None,
+               ms: int = 0, timeout: int = 15_000) -> str:
+    """Wait for a selector to appear, for text in the page, or just ms milliseconds."""
+    return json.dumps(await SESSION.wait(selector=selector, text=text, ms=ms, timeout=timeout),
+                      ensure_ascii=False, indent=2)
 
 @mcp.tool()
 async def batch(steps_json: str) -> str:
@@ -921,7 +956,7 @@ TOOL_GROUPS = [
     ("Edit locally", "edit_list patch_local write_local diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live push_src push_all save_live"),
-    ("UI automation", "eval_js click type_text shot batch"),
+    ("UI automation", "eval_js click type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
     ("Sharing & meta", "upload_public help_tools"),
 ]
@@ -951,7 +986,7 @@ def main() -> None:
     if "--tools" in sys.argv:
         _pretty_tools()
         return
-    if sys.stderr.isatty():
+    if sys.stdin.isatty() and sys.stderr.isatty():
         _pretty_tools()
         print("Waiting for an MCP client on stdio... Ctrl+C to stop.", file=sys.stderr)
     mcp.run()

@@ -1,6 +1,6 @@
 # perch: operating manual
 
-Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 41 tools.
+Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 45 tools.
 
 ## When to use
 
@@ -31,7 +31,7 @@ start {name, collab_key?, headed?}
 push_all {name}                               # dry run: pane diffs + src plan
 push_all {name, dry_run: false}               # apply, save, hash-verify
 refresh {mode: hot|rebuild}
-shot / batch / eval_js / console_errors
+snapshot / click / type_text / press / wait / set_viewport / shot / batch / eval_js / console_errors
 stop
 ```
 
