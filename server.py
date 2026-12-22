@@ -1245,6 +1245,133 @@ async def delete_upload(deletion_url: str) -> str:
         return _err(str(e))
 
 @mcp.tool()
+async def super_fetch(url: str, method: str = "GET", body: str | None = None,
+                      headers_json: str | None = None) -> str:
+    """
+    Fetch any URL through super-fetch-plugin (CORS bypass proxy).
+    Needs live session on a generator importing:
+      superFetch = {import:super-fetch-plugin}
+    Returns status, content_type, text (truncated at 60k chars).
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    headers = {}
+    if headers_json:
+        try: headers = json.loads(headers_json)
+        except Exception as e: return _err(f"headers_json invalid: {e}")
+    opts = {"method": method.upper(), "headers": headers}
+    if body is not None:
+        opts["body"] = body
+    js = f"""async () => {{
+      const fn = (typeof root !== 'undefined')
+        ? (root.superFetch || root.superFetchPlugin) : undefined;
+      if (typeof fn !== 'function')
+        return {{ok:false, error:'root.superFetch missing: add '
+          + 'superFetch = {{import:super-fetch-plugin}} to lists pane, save, refresh'}};
+      const r = await fn({json.dumps(url)}, {json.dumps(opts)});
+      const text = await r.text();
+      return {{ok: r.ok, status: r.status,
+               content_type: r.headers.get('content-type'),
+               bytes: text.length, text: text.slice(0, 60000),
+               truncated: text.length > 60000}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+def _kv_js(folder: str, expr: str) -> str:
+    return f"""async () => {{
+      const kv = (typeof root !== 'undefined') ? root.kv : undefined;
+      if (!kv) return {{ok:false, error:'root.kv missing: add '
+        + 'kv = {{import:kv-plugin}} to lists pane, save, refresh'}};
+      const folder = kv[{json.dumps(folder)}];
+      const value = await ({expr});
+      return {{ok:true, folder:{json.dumps(folder)}, value: value ?? null}};
+    }}"""
+
+async def _kv_call(folder: str, expr: str) -> str:
+    import re
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", folder):
+        return _err("folder must be a JS identifier (letters, digits, _ $)")
+    result = await SESSION.evaluate(_kv_js(folder, expr), frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
+async def kv_get(folder: str, key: str) -> str:
+    """kv-plugin: get a value from a folder in the live generator's IndexedDB."""
+    return await _kv_call(folder, f"folder.get({json.dumps(key)})")
+
+@mcp.tool()
+async def kv_set(folder: str, key: str, value_json: str) -> str:
+    """kv-plugin: set a JSON value (string/number/object/array) under folder/key."""
+    try:
+        value = json.loads(value_json)
+    except Exception as e:
+        return _err(f"value_json invalid JSON: {e}")
+    return await _kv_call(folder,
+        f"folder.set({json.dumps(key)}, {json.dumps(value)}).then(() => ({json.dumps(value)}))")
+
+@mcp.tool()
+async def kv_delete(folder: str, key: str) -> str:
+    """kv-plugin: delete folder/key."""
+    return await _kv_call(folder,
+        f"folder.delete({json.dumps(key)}).then(() => 'deleted')")
+
+@mcp.tool()
+async def kv_keys(folder: str) -> str:
+    """kv-plugin: list all keys in a folder."""
+    return await _kv_call(folder, "folder.keys()")
+
+@mcp.tool()
+async def editable_set(name: str, text: str, edit_key: str | None = None) -> str:
+    """
+    upload-plugin editable: create/replace text at a stable name.
+    First call creates it and returns an edit_key: SAVE IT, later calls
+    need it to replace the text. Needs live session, generator importing
+    upload = {import:upload-plugin}.
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    key_js = json.dumps(edit_key) if edit_key else "undefined"
+    js = f"""async () => {{
+      const up = (typeof root !== 'undefined') ? root.upload : undefined;
+      if (!up || !up.editable) return {{ok:false, error:'root.upload.editable '
+        + 'missing: add upload = {{import:upload-plugin}}, save, refresh'}};
+      const opts = {key_js} ? {{editKey: {key_js}}} : {{}};
+      const r = await up.editable.set({json.dumps(name)}, {json.dumps(text)}, opts);
+      return {{ok:true, name:{json.dumps(name)}, result: r ?? null}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
+async def editable_get(name: str) -> str:
+    """upload-plugin editable: read current text at a stable name."""
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    js = f"""async () => {{
+      const up = (typeof root !== 'undefined') ? root.upload : undefined;
+      if (!up || !up.editable) return {{ok:false, error:'root.upload.editable missing'}};
+      const url = 'https://editable.uploads.dev/file/'
+        + window.generatorName + '/' + {json.dumps(name)}
+        + '?v=' + Date.now();
+      const resp = await fetch(url);
+      const text = resp.status === 404 ? null : await resp.text();
+      return {{ok:true, name:{json.dumps(name)}, text: text ?? null}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
 async def help_tools() -> str:
     """Operating guide for perch — the Perchance MCP server."""
     guide = {
@@ -1302,6 +1429,7 @@ TOOL_GROUPS = [
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live"),
     ("UI automation", "eval_js click type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
+    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
 ]
 
