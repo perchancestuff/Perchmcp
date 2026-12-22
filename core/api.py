@@ -222,36 +222,52 @@ class PerchanceAPI:
         client = await self._get_client()
         files: dict[str, Any] = {}
         errors: dict[str, str] = {}
-        for path, entry in sorted(manifest.items()):
+        import asyncio, json as _json
+        key_cache = {}
+        cache_path = gen_dir / ".perch-src-keys.json" if gen_dir else None
+        if cache_path and cache_path.is_file():
+            try: key_cache = _json.loads(cache_path.read_text())
+            except Exception: key_cache = {}
+        sem = asyncio.Semaphore(16)
+        async def one(path, entry):
             pp = PurePosixPath(path)
             if pp.is_absolute() or ".." in pp.parts or not pp.parts:
-                errors[path] = "unsafe path rejected"
-                continue
+                return path, None, "unsafe path rejected"
             key = (entry or {}).get("key")
             if not key or "/" in str(key) or ".." in str(key):
-                errors[path] = "missing/unsafe key"
-                continue
-            try:
-                r = await client.get(f"https://user.uploads.dev/file/{key}")
-                if r.status_code != 200:
-                    errors[path] = f"uploads HTTP {r.status_code}"
-                    continue
-            except Exception as e:
-                errors[path] = str(e)
-                continue
+                return path, None, "missing/unsafe key"
+            expected0 = (entry or {}).get("size")
+            if gen_dir is not None and key_cache.get(path) == key:
+                dest0 = gen_dir.joinpath("src", *pp.parts)
+                if dest0.is_file() and (expected0 is None or dest0.stat().st_size == int(expected0)):
+                    return path, {"key": key, "size": dest0.stat().st_size,
+                                  "size_verified": True, "skipped": True,
+                                  "local": str(dest0)}, None
+            async with sem:
+                try:
+                    r = await client.get(f"https://user.uploads.dev/file/{key}")
+                    if r.status_code != 200:
+                        return path, None, f"uploads HTTP {r.status_code}"
+                except Exception as e:
+                    return path, None, str(e)
             content = r.content
             expected = (entry or {}).get("size")
-            info: dict[str, Any] = {
-                "key": key, "size": len(content),
-                "size_verified": expected is None or len(content) == int(expected),
-                "sha256": hashlib.sha256(content).hexdigest(),
-            }
+            info = {"key": key, "size": len(content),
+                    "size_verified": expected is None or len(content) == int(expected),
+                    "sha256": hashlib.sha256(content).hexdigest()}
             if gen_dir is not None:
                 dest = gen_dir.joinpath("src", *pp.parts)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(content)
                 info["local"] = str(dest)
-            files[path] = info
+            return path, info, None
+        for path, info, err in await asyncio.gather(
+                *(one(p, e) for p, e in sorted(manifest.items()))):
+            if err: errors[path] = err
+            else: files[path] = info
+        if cache_path:
+            cache_path.write_text(_json.dumps(
+                {p: i["key"] for p, i in files.items()}, indent=1))
         stale: list[str] = []
         if gen_dir is not None:
             src_dir = gen_dir / "src"
@@ -263,7 +279,10 @@ class PerchanceAPI:
                             stale.append(rel)
         return {"ok": not errors, "file_count": len(files),
                 "total_bytes": sum(f["size"] for f in files.values()),
-                "files": files, "errors": errors, "stale_local": stale,
+                "skipped_unchanged": sum(1 for f in files.values() if f.get("skipped")),
+                "files": files if len(files) <= 50 else {},
+                "files_omitted": 0 if len(files) <= 50 else len(files),
+                "errors": errors, "stale_local": stale,
                 "source": m.get("source")}
 
     async def _fetch_src_manifest(self, name: str) -> dict[str, Any]:
