@@ -56,6 +56,29 @@ mcp = FastMCP(
     ),
 )
 
+# Tool profiles: --read-only / PERCH_READ_ONLY=1 registers browser-free reads
+# only, so an agent inspecting a stranger's generator has no eval_js, no
+# writes, and no logged-in browser to abuse. --profile core|live|full
+# (or PERCH_PROFILE) trims context: core is browser-free + local edits,
+# live adds the session/UI/sync tools, full (default) is everything.
+import os as _os
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list diff_local read_file_local diff_src generator_stats help_tools".split())
+_CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
+_PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
+for _a in sys.argv[1:]:
+    if _a.startswith("--profile="): _PROFILE=_a.split("=",1)[1].lower()
+if _PROFILE not in ("core","live","full"): raise SystemExit(f"perch: unknown profile {_PROFILE!r}, use core, live, or full")
+_READONLY="--read-only" in sys.argv or _os.environ.get("PERCH_READ_ONLY")=="1"
+_ENABLED=_READ_ONLY if _READONLY else {"core":_CORE,"live":_LIVE}.get(_PROFILE)
+if _ENABLED is not None:
+    _orig_tool=mcp.tool
+    def _filtered_tool(*args,**kwargs):
+        def deco(fn):
+            return _orig_tool(*args,**kwargs)(fn) if fn.__name__ in _ENABLED else fn
+        return deco
+    mcp.tool=_filtered_tool
+
 WORKSPACE = Workspace(Path.cwd() / ".perchance-workspace")
 API = PerchanceAPI()
 DSL = PerchanceDSL()
@@ -1694,18 +1717,20 @@ def _pretty_tools() -> None:
     from rich.table import Table
 
     console = Console(stderr=True)
-    total = sum(len(names.split()) for _, names in TOOL_GROUPS)
+    groups=[(g," ".join(n for n in names.split() if _ENABLED is None or n in _ENABLED)) for g,names in TOOL_GROUPS]
+    groups=[(g,n) for g,n in groups if n]
+    total = sum(len(names.split()) for _, names in groups)
     console.print(Panel.fit(
         f"[bold]perch[/bold]  MCP server for Perchance.org generators\n"
         f"{total} tools  |  pull, edit on disk, push live, save, generate",
         border_style="green"))
     if console.width < 72:
-        for group, names in TOOL_GROUPS:
+        for group, names in groups:
             console.print(f"[bold cyan]{group}[/bold cyan]")
             console.print("  " + names.replace(" ", "  "), style="dim")
     else:
         table = Table(show_header=False, border_style="dim", pad_edge=False)
-        for group, names in TOOL_GROUPS:
+        for group, names in groups:
             table.add_row(f"[bold cyan]{group}[/bold cyan]", names.replace(" ", "  "))
         console.print(table)
 

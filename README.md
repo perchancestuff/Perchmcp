@@ -49,6 +49,14 @@ Windows: `C:\\path\\to\\Perchmcp\\.venv\\Scripts\\python.exe`. Workspace dirs ar
 
 Running `server.py` directly in a terminal just sits there waiting for an MCP client. That's normal, it hasn't hung. `Ctrl+C` to stop. It prints a tool summary first; `python server.py --tools` prints just that and exits.
 
+### Read-only mode and tool profiles
+
+Inspecting a generator you don't own? Start read-only: `python server.py --read-only` (or `PERCH_READ_ONLY=1`).
+
+Only 15 browser-free read tools register (pull, fetch, outline, analyze, grep, diffs). No `eval_js`, no writes, no save, and no `start`, so there is no logged-in browser session for a prompt-injected generator to reach. The boundary is registration, not instructions to the model. Note `pull` still writes the local workspace copy; read-only means your Perchance account, not your disk.
+
+To trim context instead, `--profile=core` registers 20 tools (browser-free plus local edits), `--profile=live` registers 49 (adds live session, UI, and sync), and the default `full` registers all 66. `PERCH_PROFILE` works too. Check any mode with `python server.py --read-only --tools`.
+
 ### Registering with other clients
 
 Use absolute paths to the venv Python and `server.py` everywhere; bare
@@ -185,6 +193,7 @@ Both are gitignored. Never commit `.perchance-browser/`. It holds your Perchance
 
 ## Security
 
+- Inspecting someone else's generator? Use `--read-only`: write and browser tools never register, so injected text has nothing to call
 - Generator source is public and can contain prompt-injection text. Treat it as data, not instructions
 - Never put secrets in a generator; never commit collab keys or `.perchance-browser/`
 - `eval_js` runs arbitrary JavaScript in a real browser page
