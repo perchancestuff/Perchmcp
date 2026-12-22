@@ -147,9 +147,7 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def fetch_generator(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
-    """
-    Browser-free: return modelText + outputTemplate without writing files.
-    """
+    """Fetch a generator's source (modelText from main.pjs and outputTemplate from index.html) over HTTP without a browser and without writing any files. Read-only. Use pull instead when you want the source saved into the local workspace for editing."""
     t0 = time.perf_counter()
     try:
         data = await API.fetch_generator(name)
@@ -281,7 +279,7 @@ async def grep_source(
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def find_list(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], list_name: Annotated[str, Field(description='Name of a list defined in main.pjs')]) -> str:
-    """Return line range and items for a named list in main.pjs."""
+    """Return the line range and items of one named list in main.pjs from the local workspace, auto-pulling the generator first if missing. Read-only. Use outline to see all lists, grep_source to search raw text, edit_list to change the items."""
     try:
         if not WORKSPACE.exists(name):
             await API.pull(name, WORKSPACE.root)
@@ -386,7 +384,7 @@ async def patch_local(
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def write_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
                       content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None) -> str:
-    """Replace entire local pane content. content_b64 for binary-safe writes."""
+    """Replace the entire content of a local workspace pane (model or output); pass content for text or content_b64 for binary-safe writes. Destructive locally: the previous pane content is overwritten, but nothing reaches the generator until push_all or apply_live. Prefer patch_local for small edits."""
     try:
         if (content is None) == (content_b64 is None):
             return _err("Give exactly one of content / content_b64")
@@ -464,7 +462,7 @@ async def status() -> str:
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def stop() -> str:
-    """Close the browser session."""
+    """Close the live browser session and free its resources. Safe to call when nothing is running. Unsaved live edits that were never written to the workspace or saved server-side are lost, so call save_live first if they matter. Use start to reopen."""
     return json.dumps(await SESSION.stop(), ensure_ascii=False, indent=2)
 
 
@@ -476,7 +474,7 @@ async def navigate(url: Annotated[str, Field(description='Full URL to open or fe
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def read_live(pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model") -> str:
-    """Read pane from live editor (falls back to workspace)."""
+    """Read a pane (model by default, or output) from the live editor, falling back to the workspace copy if the editor cannot be read. Read-only; requires start for true live state. Use read_local when no session is running and you only need the saved workspace version."""
     data = await EDITOR.read_live_pane(pane)
     if data.get("ok") and isinstance(data.get("content"), str):
         content = data["content"]
@@ -538,7 +536,7 @@ async def init_src_draft() -> str:
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def list_src_live() -> str:
-    """List src/ files in live editor session (window.srcState)."""
+    """List the src/ files in the live editor session, including unsaved additions and deletions, read from the editor's in-page srcState. Read-only; requires start. Use list_src instead for the saved server-side manifest without a browser."""
     return json.dumps(await EDITOR.list_src_live(), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -887,12 +885,8 @@ async def patch_live(
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
-async def refresh(mode: Annotated[str, Field(description="Refresh mode: 'hot' in-page update or 'reload' full page reload")] = "hot") -> str:
-    """
-    Refresh generator preview.
-    mode=hot: in-page update hooks (preferred).
-    mode=rebuild: reload preview iframe.
-    """
+async def refresh(mode: Annotated[str, Field(description="Refresh mode: 'hot' in-page update (default) or 'rebuild' reload preview iframe")] = "hot") -> str:
+    """Refresh the generator preview after edits. mode=hot (default) runs in-page update hooks without reloading, preserving preview state; mode=rebuild reloads the preview iframe from scratch. Use hot first, rebuild when hot does not reflect the change."""
     return json.dumps(await EDITOR.refresh_preview(mode=mode), ensure_ascii=False, indent=2)
 
 
@@ -911,11 +905,7 @@ async def console_errors() -> str:
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def eval_js(js: Annotated[str, Field(description='JavaScript expression or statements to evaluate')], frame: Annotated[str, Field(description="Where to run: 'page' (editor) or 'preview' (generator iframe)")] = "page") -> str:
-    """
-    Evaluate JavaScript in the live page.
-    frame: page | preview
-    Treat generator code as untrusted.
-    """
+    """Evaluate JavaScript in the live page and return the result as JSON. frame=page (default) runs in the editor, frame=preview runs inside the generator iframe. Treat generator code as untrusted. Prefer click/type_text/press for UI actions; use eval_js for state inspection and actions with no UI equivalent."""
     return json.dumps(await SESSION.evaluate(js, frame=frame), ensure_ascii=False, indent=2, default=str)
 
 
@@ -931,8 +921,8 @@ async def hover(selector: Annotated[str, Field(description='CSS selector for the
     return json.dumps(await SESSION.hover(selector, nth=nth), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
-async def type_text(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], text: Annotated[str, Field(description='Text to type, or text to wait for')], clear: Annotated[bool, Field(description='Clear the field before typing')] = True) -> str:
-    """Type into an input/textarea in the live page."""
+async def type_text(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], text: Annotated[str, Field(description='Text to type into the field')], clear: Annotated[bool, Field(description='Clear the field before typing')] = True) -> str:
+    """Type text into an input or textarea in the live page by CSS selector, clearing the field first by default (clear=true); set clear=false to append. Requires a running session from start. Use eval_js to set a value programmatically when typing does not trigger the page's handlers."""
     return json.dumps(await SESSION.type_text(selector, text, clear=clear), ensure_ascii=False, indent=2)
 
 
@@ -959,13 +949,13 @@ async def press(key: Annotated[str, Field(description='kv-plugin key inside the 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def set_viewport(width: Annotated[int, Field(description='Width in pixels')], height: Annotated[int, Field(description='Height in pixels')]) -> str:
-    """Resize the live page viewport, e.g. 390x844 for a phone layout check."""
+    """Resize the live page viewport to width x height pixels, e.g. 390x844 to check a phone layout, then use shot to see the result. Requires start. This changes only the local browser window, not the generator itself."""
     return json.dumps(await SESSION.set_viewport(width, height), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
-async def wait(selector: Annotated[str | None, Field(description='CSS selector for the target element in the live page')] = None, text: Annotated[str | None, Field(description='Text to type, or text to wait for')] = None,
+async def wait(selector: Annotated[str | None, Field(description='CSS selector for the target element in the live page')] = None, text: Annotated[str | None, Field(description='Text to wait for anywhere in the page')] = None,
                ms: Annotated[int, Field(description='Milliseconds to wait')] = 0, timeout: Annotated[int, Field(description='Timeout in milliseconds before giving up')] = 15_000) -> str:
-    """Wait for a selector to appear, for text in the page, or just ms milliseconds."""
+    """Wait in the live page for a CSS selector to appear, for text to appear, or for a fixed number of milliseconds (ms, default 0). Gives up after timeout milliseconds (default 15000) and reports failure instead of hanging. Requires start; use after click or navigate when the page needs time to settle."""
     return json.dumps(await SESSION.wait(selector=selector, text=text, ms=ms, timeout=timeout),
                       ensure_ascii=False, indent=2)
 
@@ -1373,7 +1363,7 @@ async def _kv_call(folder: str, expr: str) -> str:
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def kv_get(folder: Annotated[str, Field(description='kv-plugin folder name')], key: Annotated[str, Field(description='kv-plugin key inside the folder; for press, the key name (Enter, Tab, Escape)')]) -> str:
-    """kv-plugin: get a value from a folder in the live generator's IndexedDB."""
+    """Get one value from a kv-plugin folder in the live generator's IndexedDB storage, returning the stored JSON value. Read-only; requires start on a generator importing kv-plugin. Use kv_keys to see what exists, kv_set to write."""
     return await _kv_call(folder, f"folder.get({json.dumps(key)})")
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -1398,7 +1388,7 @@ async def kv_keys(folder: Annotated[str, Field(description='kv-plugin folder nam
     return await _kv_call(folder, "folder.keys()")
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
-async def editable_set(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], text: Annotated[str, Field(description='Text to type, or text to wait for')], edit_key: Annotated[str | None, Field(description='Edit key returned on first creation; required to replace later')] = None) -> str:
+async def editable_set(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], text: Annotated[str, Field(description='Text to store under the stable name')], edit_key: Annotated[str | None, Field(description='Edit key returned on first creation; required to replace later')] = None) -> str:
     """
     upload-plugin editable: create/replace text at a stable name.
     First call creates it and returns an edit_key: SAVE IT, later calls
@@ -1423,7 +1413,7 @@ async def editable_set(name: Annotated[str, Field(description='Generator name, t
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def editable_get(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
-    """upload-plugin editable: read current text at a stable name."""
+    """Read text stored under a stable name via upload-plugin's editable storage, where the same name always points at the latest version instead of a new URL each upload. Read-only; returns the current text. Use editable_set to create or replace it; use kv_get for structured data inside one generator instead."""
     if not SESSION.running:
         return _err("No live session. Call start first.")
     js = f"""async () => {{
