@@ -134,6 +134,11 @@ gives `generator.srcManifest` (path -> `{key,size}`), bytes at
 `user.uploads.dev/file/<key>`, size-verified + sha256 returned.
 Unsaved/collab-pending files aren't in the manifest; use `list_src_live`.
 
+`pull` includes saved src/ files by default (`include_src: true`): they download
+to `.perchance-workspace/<name>/src/`, each size-verified with sha256 reported.
+Local src files no longer in the saved manifest are listed as `stale_local`
+and left on disk, never deleted. Pass `include_src: false` for panes only.
+
 ### Live session
 `start` · `status` · `stop` · `navigate` · `read_live` · `write_live` · `patch_live` · `refresh`
 

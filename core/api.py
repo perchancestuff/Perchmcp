@@ -163,8 +163,14 @@ class PerchanceAPI:
         workspace: Path,
         *,
         write_files: bool = True,
+        include_src: bool = True,
     ) -> dict[str, Any]:
-        """Pull authoritative source into a local workspace."""
+        """Pull authoritative source into a local workspace.
+
+        include_src also downloads saved src/ files (srcManifest) into
+        <workspace>/<name>/src/. Stale local src files not in the
+        manifest are reported, never deleted.
+        """
         data = await self.fetch_generator(name)
         model = data.get("modelText") or ""
         output = data.get("outputTemplate") or ""
@@ -200,8 +206,65 @@ class PerchanceAPI:
                 "output": str(output_path),
             }
             result["workspace"] = str(gen_dir)
-
+        if include_src:
+            gen_dir = workspace / name
+            result["src"] = await self._pull_src(
+                name, gen_dir if write_files else None)
         return result
+
+    async def _pull_src(self, name: str, gen_dir: Path | None) -> dict[str, Any]:
+        from pathlib import PurePosixPath
+        m = await self._fetch_src_manifest(name)
+        if not m.get("ok"):
+            return {"ok": False, "error": m.get("error"),
+                    "file_count": 0, "files": {}}
+        manifest = m["manifest"] or {}
+        client = await self._get_client()
+        files: dict[str, Any] = {}
+        errors: dict[str, str] = {}
+        for path, entry in sorted(manifest.items()):
+            pp = PurePosixPath(path)
+            if pp.is_absolute() or ".." in pp.parts or not pp.parts:
+                errors[path] = "unsafe path rejected"
+                continue
+            key = (entry or {}).get("key")
+            if not key or "/" in str(key) or ".." in str(key):
+                errors[path] = "missing/unsafe key"
+                continue
+            try:
+                r = await client.get(f"https://user.uploads.dev/file/{key}")
+                if r.status_code != 200:
+                    errors[path] = f"uploads HTTP {r.status_code}"
+                    continue
+            except Exception as e:
+                errors[path] = str(e)
+                continue
+            content = r.content
+            expected = (entry or {}).get("size")
+            info: dict[str, Any] = {
+                "key": key, "size": len(content),
+                "size_verified": expected is None or len(content) == int(expected),
+                "sha256": hashlib.sha256(content).hexdigest(),
+            }
+            if gen_dir is not None:
+                dest = gen_dir.joinpath("src", *pp.parts)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(content)
+                info["local"] = str(dest)
+            files[path] = info
+        stale: list[str] = []
+        if gen_dir is not None:
+            src_dir = gen_dir / "src"
+            if src_dir.is_dir():
+                for f in sorted(src_dir.rglob("*")):
+                    if f.is_file():
+                        rel = f.relative_to(src_dir).as_posix()
+                        if rel not in manifest:
+                            stale.append(rel)
+        return {"ok": not errors, "file_count": len(files),
+                "total_bytes": sum(f["size"] for f in files.values()),
+                "files": files, "errors": errors, "stale_local": stale,
+                "source": m.get("source")}
 
     async def _fetch_src_manifest(self, name: str) -> dict[str, Any]:
         """Saved src/ manifest via generatorPageData (browser-free).

@@ -63,14 +63,14 @@ def _err(msg: str, **kwargs: Any) -> str:
 
 
 @mcp.tool()
-async def pull(name: str, write_files: bool = True) -> str:
+async def pull(name: str, write_files: bool = True, include_src: bool = True) -> str:
     """
     Browser-free: fetch generator source (main.pjs + index.html) into local workspace.
     Prefer this for reading/grepping. No Cloudflare, ~1s.
     """
     t0 = time.perf_counter()
     try:
-        result = await API.pull(name, WORKSPACE.root, write_files=write_files)
+        result = await API.pull(name, WORKSPACE.root, write_files=write_files, include_src=include_src)
         result["ms"] = int((time.perf_counter() - t0) * 1000)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
