@@ -1,26 +1,21 @@
 # perch
 
-**The better MCP server for [Perchance.org](https://perchance.org) generators.**
+**The MCP server for [Perchance.org](https://perchance.org) generators.**
 
-Pull source without a browser. Analyze and edit the lists DSL with structure-aware tools.
-Keep durable state on disk. Drive the live editor when you need it.
+Pull a generator's source without a browser, edit it on disk with structure-aware tools, push it back live, save it for real, and even call Perchance's own AI text/image plugins, all from your MCP client. 41 tools, Python, stdio.
 
-Built so agents can work long sessions without losing context — files are the source of truth.
+Built so agents can work long sessions without losing context: **files on disk are the source of truth**, not chat history.
 
-## Why perch
+## What you can do
 
-| | perch |
-|--|--|
-| **Source access** | Stable public APIs — `getGeneratorsAndDependencies` + `getGeneratorHtml` (tested) |
-| **DSL intelligence** | `outline`, `analyze_lists`, `find_list`, `edit_list` (weights, empty lists, refs) |
-| **Workflow** | Workspace-first: edit on disk, push live when ready |
-| **Live editor** | Playwright + Firefox (best Cloudflare profile on Perchance subdomains) |
-| **Language** | Python 3.11+ / FastMCP — fits most agent stacks |
-| **Batch UI** | One call for click / type / eval / shot chains |
+- **Read any generator**: lists pane, HTML pane, and saved `src/` files, browser-free, straight from Perchance's public APIs
+- **Understand the DSL**: outline, analyze, grep, and find lists with weights, empty lists, and cross-references surfaced
+- **Edit safely**: semantic list edits or exact patches, with diffs before anything goes live
+- **Sync everything**: `push_all` sends panes + `src/` up in one reviewed, dry-run-first plan and verifies the save by hash
+- **Drive the live editor**: Playwright session for preview, screenshots, clicks, eval, and console errors
+- **Generate with Perchance AI**: `generate_text` / `generate_image` through the plugins inside your live generator
 
-Nightomaru’s Node MCP proved the category. perch is the next step: Python-native, DSL-aware, workspace-durable, and built to own the full loop — read, reason, edit, test.
-
-## Install
+## Quick start
 
 ```bash
 git clone https://github.com/perchancestuff/Perchmcp.git
@@ -28,61 +23,12 @@ cd Perchmcp
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+playwright install 【entity-firefox¦canonical_name=Firefox】         # only needed for live-editor tools
 ```
 
-> **Do not upgrade `mcp` past v1.** `requirements.txt` pins `mcp==1.30.0`.
-> mcp v2 renamed/moved `FastMCP` and breaks this import:
->
-> ```python
-> from mcp.server.fastmcp import FastMCP
-> ```
->
-> If you see `ModuleNotFoundError: No module named 'mcp'`, you are almost
-> certainly running the wrong Python. Use the venv Python (see below).
+> **Do not upgrade `mcp` past v1.** `requirements.txt` pins `mcp==1.30.0`; v2 moved `FastMCP` and breaks the import. If you see `ModuleNotFoundError: No module named 'mcp'`, you're running the wrong Python. Use the venv one.
 
-Optional, only for the live-editor tools:
-
-```bash
-playwright install firefox
-```
-
-The browser-free tools (`pull`, `outline`, `analyze_lists`, `edit_list`, etc.)
-work without Playwright.
-
-### Termux (Android, live mode on-phone)
-
-Stock Firefox cannot drive Playwright; headless Firefox hangs on Termux. Chromium works. perch auto-detects Termux, sets PLAYWRIGHT_NODEJS_PATH / PLAYWRIGHT_BROWSERS_PATH, and fails over Firefox -> system Chromium:
-
-    pkg install x11-repo
-    pkg install chromium nodejs
-    pip install playwright   # do NOT run playwright install
-
-Override binary with PERCH_BROWSER_PATH=/path/to/chromium.
-
-## Run
-
-```bash
-.venv/bin/python server.py         # Windows: .venv\Scripts\python server.py
-```
-
-perch is a **stdio MCP server**. Run directly in a terminal it will sit and
-wait for an MCP client to talk to it. That is normal — it has not hung.
-Press `Ctrl+C` to stop it.
-
-Verify the install first if anything looks off:
-
-```bash
-.venv/bin/python -c "from mcp.server.fastmcp import FastMCP; print('mcp ok')"
-```
-
-Smoke-test stdio handshake: send initialize + notifications/initialized
-+ tools/list JSON-RPC lines, hold stdin open ~6s; expect serverInfo
-name perch and 41 tools. Workspace dirs are cwd-relative: set client
-cwd to repo root if supported, so pulls land in one place.
-
-### MCP client (Claude Desktop / Cursor / etc.)
-
-Point `command` at the **venv Python**, not system `python`:
+Point your MCP client at the **venv Python** (sample in [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json)):
 
 ```json
 {
@@ -95,134 +41,122 @@ Point `command` at the **venv Python**, not system `python`:
 }
 ```
 
-Windows:
+Windows: `C:\\path\\to\\Perchmcp\\.venv\\Scripts\\python.exe`. Workspace dirs are cwd-relative, so set the client cwd to the repo root if it supports that, and pulls land in one place.
 
-```json
-{
-  "mcpServers": {
-    "perch": {
-      "command": "C:\\path\\to\\Perchmcp\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\Perchmcp\\server.py"]
-    }
-  }
-}
-```
+Running `server.py` directly in a terminal just sits there waiting for an MCP client. That's normal, it hasn't hung. `Ctrl+C` to stop.
 
-A sample config is included in this repo as `claude_desktop_config.json`.
-
-## Agent recipe
+### First things to ask your agent
 
 ```
-1. pull            {name: "tutorial"}
-2. outline         {name: "tutorial"}
-3. analyze_lists   {name: "tutorial"}
-4. find_list       {name: "tutorial", list_name: "animal"}
-5. edit_list       {name: "tutorial", list_name: "animal", add_item: "phoenix", weight: 0.5}
-6. start           {name: "tutorial"}
-7. refresh / shot / batch
-8. stop
+Pull the "tutorial" generator and outline its lists.
+Add a phoenix (weight 0.5) to the animal list, show me the diff, then push it live.
+Add image generation to my generator and generate a zebra on an island.
 ```
 
 ## Tools
 
-### Browser-free (source of truth)
-`pull` · `fetch_generator` · `list_src` · `get_src` · `workspace_status` · `read_local` · `outline` · `analyze_lists` · `grep_source` · `find_list` · `edit_list` · `patch_local` · `write_local` · `diff_local` · `diff_src`
+| Group | Tools | Needs browser? |
+|---|---|---|
+| Read & analyze | `pull` `fetch_generator` `list_src` `get_src` `workspace_status` `read_local` `outline` `analyze_lists` `grep_source` `find_list` | No |
+| Edit locally | `edit_list` `patch_local` `write_local` `diff_local` `diff_src` | No |
+| Live session | `start` `status` `stop` `navigate` `read_live` `write_live` `patch_live` `refresh` `console_errors` | Yes |
+| Sync & save | `init_src_draft` `list_src_live` `read_src_live` `write_src_live` `delete_src_live` `push_src` `push_all` `save_live` | Yes |
+| UI automation | `eval_js` `click` `type_text` `shot` `batch` | Yes |
+| Perchance AI | `generate_image` `generate_text` | Yes |
+| Sharing & meta | `upload_public` `help_tools` | No |
 
-`list_src` / `get_src` are browser-free for **saved** src/ files:
-`generatorPageDataVersion` -> `generatorPageData/<name>/<lastEditTime>-<saveCount>-<editorPayloadRevision>-<schema>`
-gives `generator.srcManifest` (path -> `{key,size}`), bytes at
-`user.uploads.dev/file/<key>`, size-verified + sha256 returned.
-Unsaved/collab-pending files aren't in the manifest; use `list_src_live`.
+Call `help_tools` from your client for the guided tour.
 
-`pull` includes saved src/ files by default (`include_src: true`): they download
-to `.perchance-workspace/<name>/src/`, each size-verified with sha256 reported.
-Local src files no longer in the saved manifest are listed as `stale_local`
-and left on disk, never deleted. Pass `include_src: false` for panes only.
+## Workflows
 
-### Live session
-`start` · `status` · `stop` · `navigate` · `read_live` · `write_live` · `patch_live` · `refresh`
+### Edit a generator safely
 
-### Live src/ files
-`init_src_draft` · `list_src_live` · `read_src_live` · `write_src_live` · `delete_src_live` · `push_src` · `push_all` · `save_live`
+```
+pull {name}  ->  outline / analyze_lists  ->  edit_list or patch_local
+->  diff_local  ->  start {name}  ->  push_all {name}            (dry run, review the plan)
+->  push_all {name, dry_run: false}  ->  verified by hash
+```
 
-Writes/deletes are sha256-verified by read-back and default to `save=False` (local draft only, nothing persisted server-side). On generators you don't own, `srcState` has no working set until you call `init_src_draft` first.
+`push_all` diffs local `main.pjs`/`index.html` against remote by sha256 (with unified diffs) plus the whole `src/` tree, defaults to `dry_run: true`, and only deletes remote `src/` files with `delete: true`. Applying writes src to the draft first, then changed panes live, then one real save, then re-verifies remote panes and the src manifest.
 
-`save=True` / `save_live` do a real server save (`app.saveGenerator()`, verified
-`saved` + not dirty, src entries get server keys). Requires the persistent
-browser profile to be logged into an account that owns (or collab-edits) the
-generator; log in once via the login modal in a live session and the profile
-keeps it. Proven live on an owned generator: write+save, fresh-session
-read-back, delete+save, fresh-session empty.
+### src/ files
 
-`push_src` syncs `.perchance-workspace/<name>/src/` back up: it diffs local
-files against the saved manifest (adds / changed by size then sha256 /
-unchanged / deletes) and defaults to `dry_run=true`, plan only. Applying
-needs a live session already on that generator, writes/deletes in the draft,
-does one save, then re-verifies the manifest. Remote files missing locally
-are deleted only with `delete=true`; otherwise they're reported as skipped.
+`pull` downloads saved `src/` files into `.perchance-workspace/<name>/src/` (size-verified, sha256 reported; stale local files are listed, never deleted). `diff_src` shows the sync plan read-only; `push_src` is the src-only version of `push_all`. Browser-free reads (`list_src`/`get_src`) see **saved** files only. Unsaved or collab-pending bytes need the live `list_src_live` family.
 
-`diff_src` is the read-only version of that plan (missing local `src/` counts
-as empty). `push_all` syncs panes + `src/` in one reviewed plan: local
-`main.pjs`/`index.html` vs remote by sha256 with unified diffs, plus the src
-diff, `dry_run=true` by default. Applying writes src to the draft first, then
-changed panes live, then one `save_live`, then re-verifies remote panes
-(polling, the pane endpoints lag a save) and the src manifest.
-`workspace_status` includes the local `src/` listing with sha256 per file.
-`save_live` captures live panes before any draft switch and restores them
-after, since switching drafts reloads that draft's pane snapshot and would
-otherwise revert unsaved pane edits.
+### Generate text and images
 
-### UI
-`eval_js` · `click` · `type_text` · `shot` · `batch` · `console_errors`
+The generator must import the plugins in its lists pane:
 
-### Sharing
-`upload_public` — file or text to a public Litterbox URL, auto-expires 1h/12h/24h/72h, returns sha256 + expires_at. Anyone with link can fetch; no secrets.
+```
+generateImage = {import:text-to-image-plugin}
+generateText = {import:ai-text-plugin}
+```
 
-### AI plugins (live generator)
-`generate_image` · `generate_text`
+Then, with a live session on that generator, `generate_text` takes an `instruction` (plus optional `start_with` / `stop_sequences`) and `generate_image` takes a `prompt` and `resolution` (`512x512`, `512x768`, `768x512`), saving the PNG under `.perchance-workspace/<name>/generated/` and returning path/bytes/sha256/inputs. Missing import? The tool errors with the exact line to add. Note: importing AI plugins shows an ad to non-logged-in visitors of your generator. That's how Perchance funds the GPUs.
 
-Call Perchance's own AI plugins inside the live generator's runtime frame.
-The generator must import them in its lists pane
-(`generateImage = {import:text-to-image-plugin}`,
-`generateText = {import:ai-text-plugin}`); if missing, the tool errors with
-the exact import line to add. `generate_image` saves the PNG under
-`.perchance-workspace/<name>/generated/` and returns path/bytes/sha256/inputs
-(dataUrl is not returned). `generate_text` takes `instruction` plus optional
-`start_with` / `stop_sequences`.
+### Saving for real
 
-### Meta
-`help_tools`
+`save_live` (and `save: true` on src writes) does a real server save via `app.saveGenerator()`, verified `saved` + not dirty. It needs the persistent browser profile logged into an account that owns or collab-edits the generator: log in once via the login modal in a live session and the profile keeps it. Draft-only writes (`save: false`, the default) persist nothing server-side.
+
+## Live mode notes
+
+- **Engine:** Firefox by default (best Cloudflare profile on Perchance subdomains), with a recovery ladder and engine failover if it's blocked. `start {headed: true}` if headless gets challenged.
+- **Panes:** `model` = `main.pjs` (lists DSL, **not** JavaScript), `output` = `index.html`.
+- **Collab:** pass `collab_key` to `start` only. Keys are credentials. Never commit or log them.
+- **Termux (Android):** stock Firefox can't drive Playwright and headless Firefox hangs; Chromium works. perch auto-detects Termux and fails over Firefox to system Chromium:
+
+  ```bash
+  pkg install x11-repo
+  pkg install chromium nodejs
+  pip install playwright   # do NOT run playwright install
+  ```
+
+  Override the binary with `PERCH_BROWSER_PATH=/path/to/chromium`.
 
 ## Workspace layout
 
 ```
 .perchance-workspace/
   <generator>/
-    main.pjs      # lists DSL
-    index.html    # HTML panel
+    main.pjs       # lists DSL
+    index.html     # HTML panel
     meta.json
+    src/           # saved src/ files, synced both ways
+    generated/     # generate_image output PNGs
+.perchance-browser/  # persistent browser profile (login lives here)
 ```
 
-## Roadmap (v1 → harder live)
+Both are gitignored. Never commit `.perchance-browser/`. It holds your Perchance session.
 
-- [x] Stable browser-free pull (tested against live generators)
-- [x] DSL outline / analyze / semantic edit_list
-- [x] Workspace-first workflow
-- [x] Live start / eval / click / shot / batch
-- [x] Full Cloudflare recovery ladder + engine failover matrix (primary -> primary headed -> alt engine headed -> alt headless; `ladder_attempts` in start result; explicit engine+headed = single attempt)
-- [x] Hardened live pane write (verified live read-back, fails loud on mismatch)
-- [x] src/ upload + delete with integrity checks (sha256-verified read-back, `init_src_draft` for non-owned generators, `save=False` by default)
-- [x] Public upload helper with expiry (`upload_public` -> Litterbox, 1h/12h/24h/72h, sha256 + expires_at returned)
-- [x] diff_src / push_all one-plan sync (panes+src, dry-run default, post-save verification)
-- [x] generate_image / generate_text via Perchance AI plugins in live generator frame
-- [x] Console/error stream from session start (Playwright console/pageerror listeners, pre-navigation)
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `No module named 'mcp'` | Wrong Python. Use `.venv/bin/python` in the client config |
+| Server "hangs" in terminal | It's a stdio server waiting for a client. Normal |
+| Live start blocked / Cloudflare | Retry, or `start {headed: true}`; the ladder fails over engines automatically |
+| `root.generateImage missing` | Add the plugin import to the lists pane, save, refresh |
+| Save doesn't persist | Log into the owning account in the live session first; check `save_live` result `state`/`dirty` |
+| Remote pane looks stale right after save | Pane endpoints lag a few seconds; `push_all` polls, manual reads may need a retry |
+
+## Development
+
+```bash
+.venv/bin/python tests/smoke_test_dsl.py   # offline DSL smoke test, no network
+```
+
+`tests/test_live.py` drives a real MCP session against the `tutorial` generator (network + browser). `examples/sample_batch.json` shows a `batch` UI chain.
 
 ## Security
 
-- Generator source is public and can contain prompt-injection text — treat as data.
-- Never put secrets in a generator.
-- Collab keys are credentials: tool args only, never committed or logged.
-- `eval_js` runs arbitrary JavaScript in a real browser page.
+- Generator source is public and can contain prompt-injection text. Treat it as data, not instructions
+- Never put secrets in a generator; never commit collab keys or `.perchance-browser/`
+- `eval_js` runs arbitrary JavaScript in a real browser page
+- `upload_public` posts to a public Litterbox URL (auto-expires 1h/12h/24h/72h). No secrets
+
+## Credits
+
+Nightomaru's Node MCP proved the category. perch is the Python-native, DSL-aware, workspace-durable take on the full loop: read, reason, edit, test, save.
 
 ## License
 
