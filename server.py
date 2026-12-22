@@ -13,6 +13,8 @@ Run:
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -443,6 +445,90 @@ async def write_src_live(path: str, content: str | None = None,
 async def delete_src_live(path: str, save: bool = False) -> str:
     """Delete src/ file in live session, verified absent from list."""
     return json.dumps(await EDITOR.delete_src_live(path, save=save), ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def push_src(name: str, dry_run: bool = True, delete: bool = False) -> str:
+    """Sync local .perchance-workspace/<name>/src/ up to the generator.
+
+    Diffs local files against the saved srcManifest (browser-free):
+    adds / changed (size, then sha256) / unchanged / deletes.
+    dry_run=true (default) only reports the plan. Applying requires a
+    live session already started on this generator; writes/deletes go
+    to the draft, then one save_live, then the manifest is re-checked.
+    Remote files missing locally are deleted only with delete=true.
+    """
+    src_dir = WORKSPACE.root / name / "src"
+    if not src_dir.is_dir():
+        return _err(f"No local src dir: {src_dir}. Run pull first, or create it.")
+    local: dict[str, dict[str, Any]] = {}
+    for f in sorted(src_dir.rglob("*")):
+        if f.is_symlink():
+            return _err(f"Symlink in src dir not supported: {f}")
+        if f.is_file():
+            data = f.read_bytes()
+            local[f.relative_to(src_dir).as_posix()] = {
+                "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                "data": data}
+    remote_res = await API.list_src(name)
+    if not remote_res.get("ok"):
+        return _err("Could not read saved srcManifest", remote=remote_res)
+    remote = remote_res.get("files") or {}
+    adds, changed, unchanged, deletes = [], [], [], []
+    for path in sorted(set(local) | set(remote)):
+        if path not in remote:
+            adds.append(path)
+        elif path not in local:
+            deletes.append(path)
+        elif local[path]["size"] != int((remote[path] or {}).get("size") or -1):
+            changed.append(path)
+        else:
+            got = await API.fetch_src_file(name, path)
+            if got.get("ok") and got.get("sha256") == local[path]["sha256"]:
+                unchanged.append(path)
+            else:
+                changed.append(path)
+    plan = {"adds": adds, "changed": changed, "unchanged": unchanged,
+            "deletes": deletes,
+            "local_files": {k: {"size": v["size"], "sha256": v["sha256"]}
+                            for k, v in local.items()}}
+    if dry_run:
+        return _ok(name=name, dry_run=True, plan=plan,
+                   note="Re-run with dry_run=false to apply"
+                        + ("; deletes also need delete=true." if deletes else "."))
+    apply_deletes = deletes if delete else []
+    skipped_deletes = [] if delete else deletes
+    if not adds and not changed and not apply_deletes:
+        return _ok(name=name, dry_run=False, applied=False, plan=plan,
+                   skipped_deletes=skipped_deletes, note="Nothing to push.")
+    if not SESSION.running or SESSION.generator_name != name:
+        return _err(f"Live session is not on '{name}' "
+                    f"(running={SESSION.running}, generator={SESSION.generator_name}). "
+                    f"Call start first.", plan=plan)
+    results: dict[str, Any] = {}
+    for path in adds + changed:
+        results[path] = await EDITOR.write_src_live(
+            path, content_b64=base64.b64encode(local[path]["data"]).decode(),
+            save=False)
+    for path in apply_deletes:
+        results[path] = await EDITOR.delete_src_live(path, save=False)
+    failed = {k: v for k, v in results.items() if not v.get("ok")}
+    if failed:
+        return _err("Some src writes/deletes failed; NOT saved.",
+                    plan=plan, failed=failed, results=results)
+    save_res = await EDITOR.save_live()
+    if not save_res.get("ok"):
+        return _err("save_live failed after src writes.", plan=plan,
+                    results=results, save=save_res)
+    after = await API.list_src(name)
+    after_files = after.get("files") or {}
+    expected = set(local) | set(skipped_deletes)
+    verified = after.get("ok") and set(after_files) == expected and all(
+        int((after_files[k] or {}).get("size") or -1) == local[k]["size"]
+        for k in local)
+    return _ok(name=name, dry_run=False, applied=True, plan=plan,
+               skipped_deletes=skipped_deletes, results=results,
+               save=save_res, manifest_after=after, verified=bool(verified))
 
 @mcp.tool()
 async def save_live() -> str:
