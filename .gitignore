@@ -11,3 +11,6 @@ build/
 .ruff_cache/
 .env
 *.log
+.DS_Store
+*.bak
+generated/

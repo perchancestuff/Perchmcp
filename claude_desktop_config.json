@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "perch": {
-      "command": "python",
-      "args": ["/path/to/perch/server.py"]
-    }
-  }
-}

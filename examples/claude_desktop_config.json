@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "perch": {
+      "command": "/path/to/Perchmcp/.venv/bin/python",
+      "args": [
+        "/path/to/Perchmcp/server.py"
+      ]
+    }
+  }
+}
