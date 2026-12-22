@@ -1213,22 +1213,25 @@ async def generate_text(instruction: str, start_with: str = "",
 
 @mcp.tool()
 async def upload_perchance(path: str | None = None, content: str | None = None,
+                           url: str | None = None,
                            expires: str = "never", content_type: str = "") -> str:
     """
     Upload to Perchance file storage via upload-plugin in the live generator.
     Needs a live session on a generator importing:
       upload = {import:upload-plugin}
-    Give exactly one of path / content. expires: never|1h|1d|1w|1mo|1y
+    Give exactly one of path / content / url. expires: never|1h|1d|1w|1mo|3mo|1y
+    Returns sha256 of the source and verified=true when a readback of the
+    uploaded URL hash-matches it.
     (temporary files get much higher size/quota limits).
     Returns url, size, deletion_url (delete within 3 days via delete_upload).
     """
     if not SESSION.running:
         return _err("No live session. Call start on a generator that "
                     "imports upload-plugin first.")
-    if bool(path) == bool(content):
-        return _err("Give exactly one of path / content")
+    if sum(bool(x) for x in (path, content, url)) != 1:
+        return _err("Give exactly one of path / content / url")
     spans = {"never": None, "1h": 3600_000, "1d": 86_400_000, "1w": 604_800_000,
-             "1mo": 2_592_000_000, "1y": 31_536_000_000}
+             "1mo": 2_592_000_000, "3mo": 7_776_000_000, "1y": 31_536_000_000}
     if expires not in spans:
         return _err(f"expires must be one of {sorted(spans)}")
     if path:
@@ -1239,6 +1242,24 @@ async def upload_perchance(path: str | None = None, content: str | None = None,
         if not content_type:
             import mimetypes
             content_type = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
+        payload = base64.b64encode(data).decode()
+        make_blob = (f"new Blob([Uint8Array.from(atob({json.dumps(payload)}), "
+                     f"c => c.charCodeAt(0))], {{type: {json.dumps(content_type)}}})")
+        sha = hashlib.sha256(data).hexdigest()
+    elif url:
+        import urllib.request
+        if not url.startswith(("http://", "https://")):
+            return _err("url must start with http:// or https://")
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "perch-mcp"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = resp.read(50_000_001)
+                if not content_type:
+                    content_type = resp.headers.get_content_type()
+        except Exception as e:
+            return _err(f"fetching url failed: {e}")
+        if len(data) > 50_000_000:
+            return _err("url content over 50MB cap")
         payload = base64.b64encode(data).decode()
         make_blob = (f"new Blob([Uint8Array.from(atob({json.dumps(payload)}), "
                      f"c => c.charCodeAt(0))], {{type: {json.dumps(content_type)}}})")
@@ -1261,6 +1282,17 @@ async def upload_perchance(path: str | None = None, content: str | None = None,
         out = result["result"]
         out["sha256"] = sha
         out["expires"] = expires
+        if out.get("ok") and out.get("url"):
+            import urllib.request
+            try:
+                req = urllib.request.Request(out["url"], headers={"User-Agent": "perch-mcp"})
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    back = resp.read(50_000_001)
+                out["verified"] = hashlib.sha256(back).hexdigest() == sha
+                out["readback_bytes"] = len(back)
+            except Exception as e:
+                out["verified"] = False
+                out["verify_error"] = str(e)
         return json.dumps(out, ensure_ascii=False, indent=2)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
