@@ -77,7 +77,7 @@ Verify the install first if anything looks off:
 
 Smoke-test stdio handshake: send initialize + notifications/initialized
 + tools/list JSON-RPC lines, hold stdin open ~6s; expect serverInfo
-name perch and 37 tools. Workspace dirs are cwd-relative: set client
+name perch and 39 tools. Workspace dirs are cwd-relative: set client
 cwd to repo root if supported, so pulls land in one place.
 
 ### MCP client (Claude Desktop / Cursor / etc.)
@@ -126,7 +126,7 @@ A sample config is included in this repo as `claude_desktop_config.json`.
 ## Tools
 
 ### Browser-free (source of truth)
-`pull` · `fetch_generator` · `list_src` · `get_src` · `workspace_status` · `read_local` · `outline` · `analyze_lists` · `grep_source` · `find_list` · `edit_list` · `patch_local` · `write_local` · `diff_local`
+`pull` · `fetch_generator` · `list_src` · `get_src` · `workspace_status` · `read_local` · `outline` · `analyze_lists` · `grep_source` · `find_list` · `edit_list` · `patch_local` · `write_local` · `diff_local` · `diff_src`
 
 `list_src` / `get_src` are browser-free for **saved** src/ files:
 `generatorPageDataVersion` -> `generatorPageData/<name>/<lastEditTime>-<saveCount>-<editorPayloadRevision>-<schema>`
@@ -143,7 +143,7 @@ and left on disk, never deleted. Pass `include_src: false` for panes only.
 `start` · `status` · `stop` · `navigate` · `read_live` · `write_live` · `patch_live` · `refresh`
 
 ### Live src/ files
-`init_src_draft` · `list_src_live` · `read_src_live` · `write_src_live` · `delete_src_live` · `push_src` · `save_live`
+`init_src_draft` · `list_src_live` · `read_src_live` · `write_src_live` · `delete_src_live` · `push_src` · `push_all` · `save_live`
 
 Writes/deletes are sha256-verified by read-back and default to `save=False` (local draft only, nothing persisted server-side). On generators you don't own, `srcState` has no working set until you call `init_src_draft` first.
 
@@ -160,6 +160,17 @@ unchanged / deletes) and defaults to `dry_run=true`, plan only. Applying
 needs a live session already on that generator, writes/deletes in the draft,
 does one save, then re-verifies the manifest. Remote files missing locally
 are deleted only with `delete=true`; otherwise they're reported as skipped.
+
+`diff_src` is the read-only version of that plan (missing local `src/` counts
+as empty). `push_all` syncs panes + `src/` in one reviewed plan: local
+`main.pjs`/`index.html` vs remote by sha256 with unified diffs, plus the src
+diff, `dry_run=true` by default. Applying writes src to the draft first, then
+changed panes live, then one `save_live`, then re-verifies remote panes
+(polling, the pane endpoints lag a save) and the src manifest.
+`workspace_status` includes the local `src/` listing with sha256 per file.
+`save_live` captures live panes before any draft switch and restores them
+after, since switching drafts reloads that draft's pane snapshot and would
+otherwise revert unsaved pane edits.
 
 ### UI
 `eval_js` · `click` · `type_text` · `shot` · `batch` · `console_errors`
@@ -190,6 +201,7 @@ are deleted only with `delete=true`; otherwise they're reported as skipped.
 - [x] Hardened live pane write (verified live read-back, fails loud on mismatch)
 - [x] src/ upload + delete with integrity checks (sha256-verified read-back, `init_src_draft` for non-owned generators, `save=False` by default)
 - [x] Public upload helper with expiry (`upload_public` -> Litterbox, 1h/12h/24h/72h, sha256 + expires_at returned)
+- [x] diff_src / push_all one-plan sync (panes+src, dry-run default, post-save verification)
 - [x] Console/error stream from session start (Playwright console/pageerror listeners, pre-navigation)
 
 ## Security

@@ -109,6 +109,20 @@ class Workspace:
                 }
             else:
                 info[label] = None
+        src_dir = self.gen_dir(name) / "src"
+        src_files = {}
+        if src_dir.is_dir():
+            for f in sorted(src_dir.rglob("*")):
+                if f.is_file() and not f.is_symlink():
+                    data = f.read_bytes()
+                    src_files[f.relative_to(src_dir).as_posix()] = {
+                        "bytes": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
+        info["src"] = {"path": str(src_dir), "exists": src_dir.is_dir(),
+                       "file_count": len(src_files),
+                       "total_bytes": sum(v["bytes"] for v in src_files.values()),
+                       "files": src_files}
         meta = self.meta_path(name)
         if meta.exists():
             try:

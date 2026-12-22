@@ -386,8 +386,18 @@ class LiveEditor:
 
 
     async def save_live(self) -> dict[str, Any]:
-        """Real generator save: choose draft if needed, app.saveGenerator(), verify clean."""
-        res = await self._src_eval("""async () => {
+        """Real generator save: choose draft if needed, app.saveGenerator(), verify clean.
+
+        Draft switch reloads that draft's pane snapshot, which would
+        revert unsaved pane edits, so capture live panes first and
+        restore any the switch changed before saving.
+        """
+        captured = {}
+        for pane in ("model", "output"):
+            r = await self.read_live_pane(pane)
+            if r.get("ok") and r.get("source") == "live":
+                captured[pane] = r.get("content") or ""
+        ensure = await self._src_eval("""async () => {
             const ss = window.srcState;
             if (!ss) return {ok:false, error:'window.srcState missing'};
             await ss.ready();
@@ -398,6 +408,24 @@ class LiveEditor:
                 else await ss.newDraft();
                 await ss.ready();
             }
+            return {ok:true, draft_id:ss.getDraftId()};
+        }""")
+        eres = ensure.get("result") or {}
+        if not eres.get("ok"):
+            return {"ok": False, "error": eres.get("error") or ensure.get("error")}
+        restored = []
+        for pane, want in captured.items():
+            r = await self.read_live_pane(pane)
+            actual = (r.get("content") or "") if r.get("ok") else None
+            if actual is not None and actual.replace("\r\n", "\n").rstrip("\n") != want.replace("\r\n", "\n").rstrip("\n"):
+                w = await self.write_live_pane(pane, want)
+                if not w.get("ok"):
+                    return {"ok": False, "error": f"pane restore failed: {pane}", "write": w}
+                restored.append(pane)
+        res = await self._src_eval("""async () => {
+            const ss = window.srcState;
+            if (!ss) return {ok:false, error:'window.srcState missing'};
+            await ss.ready();
             await ss.prepareForSave();
             if (window.recomputeSaveState) window.recomputeSaveState();
             const block = window.__generatorAiMutationBlock
@@ -416,7 +444,9 @@ class LiveEditor:
                 ret: String(ret), err, state: window.perchanceSaveState,
                 dirty: ss.isDirty(), draft_id: ss.getDraftId(), files: ss.list()};
         }""")
-        return res.get("result") or {"ok": False, "error": res.get("error")}
+        out = res.get("result") or {"ok": False, "error": res.get("error")}
+        out["restored_panes"] = restored
+        return out
 
     async def write_src_live(self, path: str, content: str | None = None,
                              content_b64: str | None = None, save: bool = False) -> dict[str, Any]:

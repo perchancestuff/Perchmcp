@@ -448,7 +448,7 @@ async def delete_src_live(path: str, save: bool = False) -> str:
 
 
 @mcp.tool()
-async def push_src(name: str, dry_run: bool = True, delete: bool = False) -> str:
+async def push_src(name: str, dry_run: bool = True, delete: bool = False, save: bool = True) -> str:
     """Sync local .perchance-workspace/<name>/src/ up to the generator.
 
     Diffs local files against the saved srcManifest (browser-free):
@@ -516,6 +516,11 @@ async def push_src(name: str, dry_run: bool = True, delete: bool = False) -> str
     if failed:
         return _err("Some src writes/deletes failed; NOT saved.",
                     plan=plan, failed=failed, results=results)
+    if not save:
+        return _ok(name=name, dry_run=False, applied=True, saved=False,
+                   plan=plan, skipped_deletes=skipped_deletes,
+                   results=results, verified=None,
+                   note="Src written to draft only; caller must save_live.")
     save_res = await EDITOR.save_live()
     if not save_res.get("ok"):
         return _err("save_live failed after src writes.", plan=plan,
@@ -529,6 +534,124 @@ async def push_src(name: str, dry_run: bool = True, delete: bool = False) -> str
     return _ok(name=name, dry_run=False, applied=True, plan=plan,
                skipped_deletes=skipped_deletes, results=results,
                save=save_res, manifest_after=after, verified=bool(verified))
+
+
+@mcp.tool()
+async def diff_src(name: str) -> str:
+    """Diff local workspace src/ against saved srcManifest. No writes.
+
+    Same plan push_src would apply: adds / changed / unchanged / deletes.
+    Missing local src/ counts as empty (everything remote = deletes).
+    """
+    src_dir = WORKSPACE.root / name / "src"
+    if src_dir.is_dir():
+        plan = json.loads(await push_src(name, dry_run=True))
+        return _ok(name=name, diff=plan.get("plan"), note=plan.get("note")) \
+            if plan.get("ok") else json.dumps(plan, ensure_ascii=False, indent=2)
+    remote = await API.list_src(name)
+    if not remote.get("ok"):
+        return _err("Could not read saved srcManifest", remote=remote)
+    return _ok(name=name, diff={
+        "adds": [], "changed": [], "unchanged": [],
+        "deletes": sorted((remote.get("files") or {}).keys()),
+        "local_files": {}}, note="No local src/ dir; treated as empty.")
+
+@mcp.tool()
+async def push_all(name: str, dry_run: bool = True, delete: bool = False) -> str:
+    """Sync panes + src/ from workspace to generator in one reviewed plan.
+
+    Panes: local main.pjs/index.html vs remote (sha256 + unified diff).
+    Src: same diff as push_src. dry_run=true (default) only reports.
+    Applying needs a live session already on this generator: changed
+    panes are written live, src applied via push_src, one server save
+    total, then remote panes + manifest re-verified. Remote src files
+    missing locally are deleted only with delete=true.
+    """
+    gen_dir = WORKSPACE.root / name
+    local_panes = {}
+    for pane, fname in (("model", "main.pjs"), ("output", "index.html")):
+        f = gen_dir / fname
+        if not f.is_file():
+            return _err(f"No local {fname} for '{name}'. Run pull first.")
+        local_panes[pane] = f.read_text(encoding="utf-8")
+    remote = await API.fetch_generator(name)
+    if not remote.get("ok"):
+        return _err("Could not fetch remote panes", remote={
+            k: remote.get(k) for k in ("lists_error", "html_error")})
+    remote_panes = {"model": remote.get("modelText") or "",
+                    "output": remote.get("outputTemplate") or ""}
+    pane_plan = {}
+    for pane in ("model", "output"):
+        loc, rem = local_panes[pane], remote_panes[pane]
+        diff = WORKSPACE.diff_lines(rem, loc) if loc != rem else []
+        pane_plan[pane] = {
+            "changed": loc != rem,
+            "local_sha256": hashlib.sha256(loc.encode()).hexdigest(),
+            "remote_sha256": hashlib.sha256(rem.encode()).hexdigest(),
+            "local_lines": loc.count("\n") + (1 if loc else 0),
+            "remote_lines": rem.count("\n") + (1 if rem else 0),
+            "diff": diff[:200], "diff_truncated": len(diff) > 200}
+    src_diff = json.loads(await diff_src(name))
+    if not src_diff.get("ok"):
+        return json.dumps(src_diff, ensure_ascii=False, indent=2)
+    plan = {"panes": pane_plan, "src": src_diff.get("diff")}
+    changed_panes = [p for p in ("model", "output") if pane_plan[p]["changed"]]
+    src_plan = plan["src"] or {}
+    src_work = bool(src_plan.get("adds") or src_plan.get("changed")
+                    or (delete and src_plan.get("deletes")))
+    if dry_run:
+        return _ok(name=name, dry_run=True, plan=plan,
+                   note="Re-run with dry_run=false to apply"
+                        + ("; src deletes also need delete=true."
+                           if src_plan.get("deletes") and not delete else "."))
+    if not changed_panes and not src_work:
+        return _ok(name=name, dry_run=False, applied=False, plan=plan,
+                   note="Nothing to push.")
+    if not SESSION.running or SESSION.generator_name != name:
+        return _err(f"Live session is not on '{name}' "
+                    f"(running={SESSION.running}, generator={SESSION.generator_name}). "
+                    f"Call start first.", plan=plan)
+    # Src first (draft init can revert unsaved pane edits), panes next,
+    # then exactly one save for both.
+    (gen_dir / "src").mkdir(parents=True, exist_ok=True)
+    src_res = json.loads(await push_src(name, dry_run=False, delete=delete,
+                                        save=False)) if src_work else {
+        "ok": True, "applied": False}
+    if not src_res.get("ok"):
+        return _err("push_src failed; panes not written, NOT saved.",
+                    plan=plan, src=src_res)
+    pane_results = {}
+    for pane in changed_panes:
+        pane_results[pane] = await EDITOR.write_live_pane(pane, local_panes[pane])
+        if not pane_results[pane].get("ok"):
+            return _err(f"write_live failed for pane '{pane}'; NOT saved.",
+                        plan=plan, pane_results=pane_results, src=src_res)
+    save_res = await EDITOR.save_live()
+    if not save_res.get("ok"):
+        return _err("save_live failed after src/pane writes.", plan=plan,
+                    pane_results=pane_results, src=src_res, save=save_res)
+    verified_panes = False
+    for _attempt in range(8):  # pane endpoints can lag a save by seconds
+        after = await API.fetch_generator(name)
+        verified_panes = bool(after.get("ok")) and all(
+            hashlib.sha256((after.get(k) or "").encode()).hexdigest()
+            == pane_plan[p]["local_sha256"]
+            for p, k in (("model", "modelText"), ("output", "outputTemplate")))
+        if verified_panes:
+            break
+        await asyncio.sleep(2)
+    after_src = await API.list_src(name)
+    after_files = after_src.get("files") or {}
+    local_src = src_plan.get("local_files") or {}
+    expected_src = set(local_src) | (set() if delete
+                                     else set(src_plan.get("deletes") or []))
+    verified_src = bool(after_src.get("ok")) and set(after_files) == expected_src and all(
+        int((after_files[k] or {}).get("size") or -1) == local_src[k]["size"]
+        for k in local_src)
+    return _ok(name=name, dry_run=False, applied=True, plan=plan,
+               pane_results=pane_results, src=src_res, save=save_res,
+               verified_panes=verified_panes, verified_src=verified_src,
+               verified=bool(verified_panes and verified_src))
 
 @mcp.tool()
 async def save_live() -> str:
@@ -668,6 +791,8 @@ async def help_tools() -> str:
         "read_source": "pull → outline / analyze_lists / grep_source / read_local / find_list",
         "edit_lists": "edit_list (semantic) or patch_local (exact text)",
         "live_session": "start → status → read_live / write_live / patch_live / refresh",
+        "src_files": "pull (include_src) → diff_src → push_src / push_all (dry_run first, delete=true for remote deletes)",
+        "push": "push_all syncs panes+src in one plan; push_src is src only; both verify after save",
         "ui_test": "click / type_text / eval_js / shot / batch",
         "rules": [
             "Workspace is source of truth; live apply is optional push",
@@ -677,9 +802,7 @@ async def help_tools() -> str:
             "Collab keys are credentials — pass as args only",
             "Live start runs Cloudflare ladder unless engine+headed forced",
         ],
-        "roadmap": [
-                        "Hardened live pane writes",
-                    ],
+        "roadmap": [],
     }
     return json.dumps(guide, indent=2)
 
