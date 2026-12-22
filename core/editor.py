@@ -45,6 +45,12 @@ class LiveEditor:
                 const els = document.querySelectorAll('.cm-content');
                 if (!els.length) return null;
                 const el = els[Math.min(%d, els.length-1)];
+                // CM6 virtualizes: .cm-line only holds rendered lines, so
+                // reading the DOM silently truncates long panes. The view's
+                // doc is the full text.
+                const view = el.cmView && el.cmView.view;
+                if (view && view.state && view.state.doc)
+                    return view.state.doc.toString();
                 const lines = el.querySelectorAll('.cm-line');
                 return lines.length ? [...lines].map(l => l.textContent).join('\\n') : el.innerText;
             })()""" % idx,

@@ -1512,6 +1512,106 @@ async def upload_public(
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
+@mcp.tool()
+async def server_set_code(code: str, save: bool = True) -> str:
+    """
+    server-plugin: set the generator's server code (the
+    <script type="text/x-server-plugin"> block in the HTML pane), adding the
+    createServerSocket import to the lists pane if missing. Server API:
+    self.rpc = {method: (ctx, data) => "..."}  (ctx = {conn}, sync, must
+    return string/ArrayBuffer/view), self.onopen/onmessage/onclose receive
+    event objects ({type, conn, data} for message), self.ontick with
+    setTickInterval(ms), self.onjobresult for jobs.*, plus state
+    (Uint8Array), pubsub.publish(topic, data), console. Handlers are
+    synchronous; returning a Promise is an error. Needs live session.
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    model = await EDITOR.read_live_pane("model")
+    html = await EDITOR.read_live_pane("html")
+    if not model.get("ok") or not html.get("ok"):
+        return _err("Could not read live panes", model=model, html=html)
+    out = {}
+    if "createServerSocket" not in model["content"]:
+        out["model"] = await EDITOR.write_live_pane(
+            "model",
+            model["content"].rstrip() + "\ncreateServerSocket = {import:server-plugin}\n")
+    block = '<script type="text/x-server-plugin">\n' + code.strip() + "\n</script>\n"
+    text = html["content"]
+    marker = '<script type="text/x-server-plugin">'
+    if marker in text:
+        i = text.index(marker)
+        j = text.index("</script>", i) + len("</script>")
+        text = text[:i] + block.rstrip() + text[j:]
+    else:
+        text = text.rstrip() + "\n" + block
+    out["html"] = await EDITOR.write_live_pane("html", text)
+    if save:
+        out["save"] = await EDITOR.save_live()
+        out["refresh"] = await EDITOR.refresh_preview(mode="hot")
+    out["ok"] = bool(out["html"].get("ok"))
+    return json.dumps(out, ensure_ascii=False, indent=2, default=str)
+
+def _server_socket_js(body: str) -> str:
+    return f"""async () => {{
+        const out = {{events: []}};
+        if (typeof root === 'undefined' || typeof root.createServerSocket !== 'function')
+            return {{ok:false, error:'root.createServerSocket missing: add '
+                + 'createServerSocket = {{import:server-plugin}} to lists pane, save, refresh'}};
+        const s = root.createServerSocket();
+        s.addEventListener('message', e => out.events.push(String(e.data)));
+        let closeInfo = null;
+        s.addEventListener('close', e => {{ closeInfo = e.code + ':' + e.reason; }});
+        try {{
+            await s.opened;
+            {body}
+        }} catch (e) {{
+            out.error = String(e && e.message || e);
+        }}
+        await new Promise(r => setTimeout(r, 300));
+        out.close = closeInfo;
+        out.readyState = s.readyState;
+        try {{ s.close(); }} catch (e) {{}}
+        out.ok = !out.error && !closeInfo;
+        return out;
+    }}"""
+
+@mcp.tool()
+async def server_rpc(method: str, data: str = "") -> str:
+    """
+    server-plugin: open a server socket in the preview, call
+    socket.rpc.<method>(data), return the result. Server side:
+    self.rpc = {method: (ctx, data) => "..."} in the x-server-plugin
+    script (see server_set_code). Needs live session, saved generator
+    (production server) or unsaved (editor emulator).
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    body = (f"out.result = await s.rpc[{json.dumps(method)}]({json.dumps(data)});")
+    result = await SESSION.evaluate(_server_socket_js(body), frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
+async def server_message(data: str, wait_ms: int = 1500) -> str:
+    """
+    server-plugin: open a server socket in the preview, send a plain
+    message (server self.onmessage receives {type:'message', conn, data}),
+    collect any messages the server sends back for wait_ms. Needs live
+    session.
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    wait_ms = max(0, min(wait_ms, 30000))
+    body = (f"s.send({json.dumps(data)});"
+            f"await new Promise(r => setTimeout(r, {wait_ms}));")
+    result = await SESSION.evaluate(_server_socket_js(body), frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+
 TOOL_GROUPS = [
     ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list"),
     ("Edit locally", "edit_list patch_local write_local write_file_local read_file_local move_src diff_local diff_src"),
@@ -1519,7 +1619,7 @@ TOOL_GROUPS = [
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live"),
     ("UI automation", "eval_js click type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
-    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import generator_stats comments_embed"),
+    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import generator_stats comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
 ]
 

@@ -1,6 +1,6 @@
 # perch: operating manual
 
-Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 62 tools.
+Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 65 tools.
 
 ## When to use
 
@@ -9,6 +9,8 @@ Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync
 - Edits: **edit_list** (semantic) or **patch_local** (exact)
 - Ship it: **push_all** (panes + src/, dry-run first), **diff_src** to preview src sync
 - AI content: **generate_text**, **generate_image** via the generator's own plugins
+- Plugins (live session): **super_fetch**, **kv_get/set/delete/keys**, **editable_set/get**, **dynamic_import**, **generator_stats**, **comments_embed**
+- Server code: **server_set_code** writes the x-server-plugin script (+ import), **server_rpc** calls self.rpc methods, **server_message** sends to self.onmessage; handlers sync, events are objects
 - Live UI / preview / eval: **start**, then UI tools
 - Collab: pass `collab_key` to **start** only
 

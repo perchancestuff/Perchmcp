@@ -182,6 +182,12 @@ class BrowserSession:
         try:
             self._page = self._context.pages[0] if self._context.pages else await self._context.new_page()
             self._attach_console_listeners()
+            try:
+                cdp = await self._context.new_cdp_session(self._page)
+                await cdp.send("Network.enable")
+                await cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
+            except Exception:
+                pass
         except Exception as e:
             await self.stop()
             return {"ok": False, "error": f"Failed to create page ({self.engine}): {e}"}
