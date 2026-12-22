@@ -75,6 +75,11 @@ Verify the install first if anything looks off:
 .venv/bin/python -c "from mcp.server.fastmcp import FastMCP; print('mcp ok')"
 ```
 
+Smoke-test stdio handshake: send initialize + notifications/initialized
++ tools/list JSON-RPC lines, hold stdin open ~6s; expect serverInfo
+name perch and 35 tools. Workspace dirs are cwd-relative: set client
+cwd to repo root if supported, so pulls land in one place.
+
 ### MCP client (Claude Desktop / Cursor / etc.)
 
 Point `command` at the **venv Python**, not system `python`:
