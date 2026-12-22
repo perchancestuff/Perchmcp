@@ -384,6 +384,40 @@ class LiveEditor:
                 out["content_b64"] = base64.b64encode(raw).decode(); out["binary"] = True
         return out
 
+
+    async def save_live(self) -> dict[str, Any]:
+        """Real generator save: choose draft if needed, app.saveGenerator(), verify clean."""
+        res = await self._src_eval("""async () => {
+            const ss = window.srcState;
+            if (!ss) return {ok:false, error:'window.srcState missing'};
+            await ss.ready();
+            if (!ss.getDraftId()) {
+                const drafts = await ss.listDrafts();
+                const named = drafts.find(d => d.id);
+                if (named) await ss.switchDraft(named.id);
+                else await ss.newDraft();
+                await ss.ready();
+            }
+            await ss.prepareForSave();
+            if (window.recomputeSaveState) window.recomputeSaveState();
+            const block = window.__generatorAiMutationBlock
+                ? window.__generatorAiMutationBlock("saving") : null;
+            if (block) return {ok:false, error:block, draft_id:ss.getDraftId()};
+            if (!window.app || !window.app.saveGenerator)
+                return {ok:false, error:'app.saveGenerator missing'};
+            let ret, err = null;
+            try { ret = await window.app.saveGenerator(); }
+            catch (e) { err = String(e); }
+            for (let i=0;i<15;i++) {
+                if (window.perchanceSaveState === 'saved' && !ss.isDirty()) break;
+                await new Promise(r=>setTimeout(r,2000));
+            }
+            return {ok: window.perchanceSaveState==='saved' && !ss.isDirty(),
+                ret: String(ret), err, state: window.perchanceSaveState,
+                dirty: ss.isDirty(), draft_id: ss.getDraftId(), files: ss.list()};
+        }""")
+        return res.get("result") or {"ok": False, "error": res.get("error")}
+
     async def write_src_live(self, path: str, content: str | None = None,
                              content_b64: str | None = None, save: bool = False) -> dict[str, Any]:
         import base64, hashlib, json
@@ -411,7 +445,13 @@ class LiveEditor:
         back = await self.read_src_live(path)
         want = hashlib.sha256(raw).hexdigest()
         verified = back.get("ok") and back.get("sha256") == want
-        return {"ok": bool(verified), "path": path, "size": len(raw),
+        save_res = await self.save_live() if (save and verified) else None
+        if save_res is not None:
+            out["saved"] = bool(save_res.get("ok"))
+            out["entry"] = (save_res.get("files") or {}).get(path, out.get("entry"))
+        return {"ok": bool(verified) and (save_res is None or bool(save_res.get("ok"))),
+                "path": path, "size": len(raw),
+                **({"save": save_res} if save_res is not None else {}),
                 "sha256": want, "verified": bool(verified),
                 "saved": out.get("saved"), "entry": out.get("entry"),
                 **({} if verified else {"error": "src write did not verify on read-back",
@@ -429,7 +469,13 @@ class LiveEditor:
             return {{ok:true, existed, saved, present_after: !!ss.list()[{json.dumps(path)}]}};
         }}""")
         out = res.get("result") or {"ok": False, "error": res.get("error")}
-        if out.get("ok"):
+        if out.get("ok") and save:
+            save_res = await self.save_live()
+            out["saved"] = bool(save_res.get("ok"))
+            out["save"] = save_res
+            if not save_res.get("ok"):
+                out["ok"] = False
+        if out.get("ok") or save:
             out["path"] = path
             out["verified"] = not out.get("present_after")
             out["ok"] = bool(out["verified"])

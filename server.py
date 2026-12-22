@@ -435,7 +435,7 @@ async def read_src_live(path: str) -> str:
 @mcp.tool()
 async def write_src_live(path: str, content: str | None = None,
                          content_b64: str | None = None, save: bool = False) -> str:
-    """Write src/ file in live session, verified by sha256 read-back. save=True uploads pending via prepareForSave."""
+    """Write src/ file in live session, verified by sha256 read-back. save=True does a real generator save (draft + app.saveGenerator) and verifies clean."""
     return json.dumps(await EDITOR.write_src_live(path, content, content_b64, save=save),
                       ensure_ascii=False, indent=2)
 
@@ -443,6 +443,12 @@ async def write_src_live(path: str, content: str | None = None,
 async def delete_src_live(path: str, save: bool = False) -> str:
     """Delete src/ file in live session, verified absent from list."""
     return json.dumps(await EDITOR.delete_src_live(path, save=save), ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def save_live() -> str:
+    """Save generator server-side (owned/collab only, profile must be logged in).
+    Chooses a draft if needed, calls app.saveGenerator(), verifies saved+not dirty."""
+    return json.dumps(await EDITOR.save_live(), ensure_ascii=False, indent=2)
 
 @mcp.tool()
 async def patch_live(

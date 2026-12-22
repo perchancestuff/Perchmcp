@@ -77,7 +77,7 @@ Verify the install first if anything looks off:
 
 Smoke-test stdio handshake: send initialize + notifications/initialized
 + tools/list JSON-RPC lines, hold stdin open ~6s; expect serverInfo
-name perch and 35 tools. Workspace dirs are cwd-relative: set client
+name perch and 36 tools. Workspace dirs are cwd-relative: set client
 cwd to repo root if supported, so pulls land in one place.
 
 ### MCP client (Claude Desktop / Cursor / etc.)
@@ -132,9 +132,16 @@ A sample config is included in this repo as `claude_desktop_config.json`.
 `start` · `status` · `stop` · `navigate` · `read_live` · `write_live` · `patch_live` · `refresh`
 
 ### Live src/ files
-`init_src_draft` · `list_src_live` · `read_src_live` · `write_src_live` · `delete_src_live`
+`init_src_draft` · `list_src_live` · `read_src_live` · `write_src_live` · `delete_src_live` · `save_live`
 
 Writes/deletes are sha256-verified by read-back and default to `save=False` (local draft only, nothing persisted server-side). On generators you don't own, `srcState` has no working set until you call `init_src_draft` first.
+
+`save=True` / `save_live` do a real server save (`app.saveGenerator()`, verified
+`saved` + not dirty, src entries get server keys). Requires the persistent
+browser profile to be logged into an account that owns (or collab-edits) the
+generator; log in once via the login modal in a live session and the profile
+keeps it. Proven live on an owned generator: write+save, fresh-session
+read-back, delete+save, fresh-session empty.
 
 ### UI
 `eval_js` · `click` · `type_text` · `shot` · `batch` · `console_errors`
