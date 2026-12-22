@@ -1,5 +1,8 @@
 # perch
 
+![perch demo](assets/demo.gif)
+
+
 **The MCP server for [Perchance.org](https://perchance.org) generators.**
 
 [![CI](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml) [![perch MCP server](https://glama.ai/mcp/servers/perchancestuff/Perchmcp/badges/card.svg)](https://glama.ai/mcp/servers/perchancestuff/Perchmcp)
