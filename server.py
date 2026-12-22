@@ -1522,8 +1522,13 @@ async def server_set_code(code: str, save: bool = True) -> str:
     return string/ArrayBuffer/view), self.onopen/onmessage/onclose receive
     event objects ({type, conn, data} for message), self.ontick with
     setTickInterval(ms), self.onjobresult for jobs.*, plus state
-    (Uint8Array), pubsub.publish(topic, data), console. Handlers are
-    synchronous; returning a Promise is an error. Needs live session.
+    (Uint8Array), pubsub.publish(topic, data) / numSubscribers(topic),
+    conn.subscribe(topic), console. Handlers are synchronous; returning
+    a Promise is an error. Verified live: ontick+state, pubsub delivery,
+    jobs.editableSet/fetch round-trip. onjobresult event is
+    {kind, tag, value} (no status); fetch value {offset, seq, totalSize,
+    bytes:ArrayBuffer}, and jobs.fetch only accepts upload-service or
+    editable file URLs, not arbitrary web URLs. Needs live session.
     """
     if not SESSION.running:
         return _err("No live session. Call start first.")
