@@ -26,6 +26,8 @@ pip install -r requirements.txt
 playwright install firefox         # only needed for live-editor tools
 ```
 
+> **Termux:** create the venv with `--system-site-packages` (`python3 -m venv --system-site-packages .venv`). A plain venv gets a pip `cryptography` wheel (pulled in by `mcp` v2) that fails to load on Termux; the system-site-packages venv uses Termux's own build instead.
+>
 > Works with `mcp` SDK v1 and v2 (`mcp>=1.30,<3`). If you see `perch: 'mcp' not found in this Python`, you're running the wrong Python. Use the venv one.
 
 Point your MCP client at the **venv Python** (sample in [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json)):
