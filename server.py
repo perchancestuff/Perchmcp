@@ -125,7 +125,7 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
     manifest) and differ from remote, refuse and report instead of clobbering.
     force=True overwrites anyway, except in --read-only mode where force is
     ignored so an inspecting agent cannot clobber local edits.
-    """
+     Not fetch_generator, which returns source inline and writes nothing; pull writes the workspace you then edit."""
     if _READONLY: force=False
     t0 = time.perf_counter()
     try:
@@ -187,7 +187,7 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def fetch_generator(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
-    """Fetch a generator's source (modelText from main.pjs and outputTemplate from index.html) over HTTP without a browser and without writing any files. Read-only. Use pull instead when you want the source saved into the local workspace for editing."""
+    """Fetch a generator's source (modelText from main.pjs and outputTemplate from index.html) over HTTP without a browser and without writing any files. Read-only. Use pull instead when you want the source saved into the local workspace for editing. Not pull, which writes main.pjs/index.html into the local workspace; use fetch_generator only to inspect source inline."""
     t0 = time.perf_counter()
     try:
         data = await API.fetch_generator(name)
@@ -206,7 +206,7 @@ async def list_src(name: Annotated[str, Field(description='Generator name, the <
     """
     Browser-free list of saved generator src/ files via srcManifest.
     Collab pending files require a live session.
-    """
+     Saved server src/ list, browser-free. Not list_src_live, which includes unsaved live changes."""
     try:
         return json.dumps(await API.list_src(name), ensure_ascii=False, indent=2)
     except Exception as e:
@@ -215,7 +215,7 @@ async def list_src(name: Annotated[str, Field(description='Generator name, the <
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')]) -> str:
-    """Browser-free fetch of a saved src/ file by path (manifest -> uploads key, size+sha256 verified)."""
+    """Browser-free fetch of a saved src/ file by path (manifest -> uploads key, size+sha256 verified). Saved server copy, browser-free. Not read_src_live, which reads unsaved live-session src/."""
     try:
         data = await API.fetch_src_file(name, path)
         if data.get("content") and len(str(data["content"])) > 60_000:
@@ -236,7 +236,7 @@ async def workspace_status(name: Annotated[str | None, Field(description='Genera
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def read_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model", offset: Annotated[int, Field(description='1-indexed line number to start reading from')] = 1, limit: Annotated[int, Field(description='Maximum number of lines or items to return')] = 200) -> str:
-    """Read a pane from the local workspace as numbered lines; pull the generator first if it is not there yet. offset/limit page through large panes. Read-only; use grep_source to search, read_live for unsaved editor state."""
+    """Read a pane from the local workspace as numbered lines; pull the generator first if it is not there yet. offset/limit page through large panes. Read-only; use grep_source to search, read_live for unsaved editor state. Pane only (main.pjs/index.html). Not read_file_local for arbitrary workspace files, not read_live for the live editor."""
     try:
         text = WORKSPACE.read_pane(name, pane)
         lines = text.splitlines()
@@ -349,7 +349,7 @@ async def edit_list(
       - old_text + new_text: replace matching item
       - index + new_text: replace by 0-based item index
     Writes local workspace; set apply_live=True to also push to open editor session.
-    """
+     Semantic list operation (add/remove/replace items). Not patch_local, which is exact raw-text replacement."""
     try:
         if not WORKSPACE.exists(name):
             await API.pull(name, WORKSPACE.root)
@@ -424,7 +424,7 @@ async def patch_local(
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def write_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
                       content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None) -> str:
-    """Replace the entire content of a local workspace pane (model or output); pass content for text or content_b64 for binary-safe writes. Destructive locally: the previous pane content is overwritten, but nothing reaches the generator until push_all or apply_live. Prefer patch_local for small edits."""
+    """Replace the entire content of a local workspace pane (model or output); pass content for text or content_b64 for binary-safe writes. Destructive locally: the previous pane content is overwritten, but nothing reaches the generator until push_all or apply_live. Prefer patch_local for small edits. Whole local pane. Not write_file_local for arbitrary files, not write_live for the live editor."""
     try:
         if (content is None) == (content_b64 is None):
             return _err("Give exactly one of content / content_b64")
@@ -449,7 +449,7 @@ async def write_local(name: Annotated[str, Field(description='Generator name, th
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def diff_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], new_content: Annotated[str, Field(description='Proposed full pane content to diff against current')], context: Annotated[int, Field(description='Lines of context around each diff hunk')] = 2) -> str:
-    """Show unified diff of current local pane vs proposed new_content (dry-run)."""
+    """Show unified diff of current local pane vs proposed new_content (dry-run). Pane diff, dry-run. Not diff_src, which diffs src/ files against the server manifest."""
     try:
         if not WORKSPACE.exists(name):
             return _err("No local copy. Run pull first.")
@@ -514,7 +514,7 @@ async def navigate(url: Annotated[str, Field(description='Full URL to open or fe
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def read_live(pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model") -> str:
-    """Read a pane (model by default, or output) from the live editor, falling back to the workspace copy if the editor cannot be read. Read-only; requires start for true live state. Use read_local when no session is running and you only need the saved workspace version."""
+    """Read a pane (model by default, or output) from the live editor, falling back to the workspace copy if the editor cannot be read. Read-only; requires start for true live state. Use read_local when no session is running and you only need the saved workspace version. Live editor pane. Not read_local, which reads the workspace copy on disk."""
     data = await EDITOR.read_live_pane(pane)
     if data.get("ok") and isinstance(data.get("content"), str):
         content = data["content"]
@@ -526,7 +526,7 @@ async def read_live(pane: Annotated[str, Field(description="Editor pane: 'model'
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def write_live(pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], content: Annotated[str, Field(description='Full text content to write; use content_b64 instead for binary')]) -> str:
-    """Replace the entire content of a live editor pane and mirror it to the workspace, verified by exact read-back. Destructive: everything currently in the pane is overwritten. Prefer patch_live for small edits; call save_live afterwards to persist server-side."""
+    """Replace the entire content of a live editor pane and mirror it to the workspace, verified by exact read-back. Destructive: everything currently in the pane is overwritten. Prefer patch_live for small edits; call save_live afterwards to persist server-side. Live editor pane, mirrored to workspace. Not write_local, which touches disk only and needs push_all to go live."""
     return json.dumps(await EDITOR.write_live_pane(pane, content), ensure_ascii=False, indent=2)
 
 
@@ -576,7 +576,7 @@ async def init_src_draft() -> str:
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def list_src_live() -> str:
-    """List the src/ files in the live editor session, including unsaved additions and deletions, read from the editor's in-page srcState. Read-only; requires start. Use list_src instead for the saved server-side manifest without a browser."""
+    """List the src/ files in the live editor session, including unsaved additions and deletions, read from the editor's in-page srcState. Read-only; requires start. Use list_src instead for the saved server-side manifest without a browser. Live session src/, including unsaved changes. Not list_src, which lists only saved server files."""
     return json.dumps(await EDITOR.list_src_live(), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -611,7 +611,7 @@ def _safe_gen_path(name: str, path: str) -> Path:
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def write_file_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
                            content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None) -> str:
-    """Write any file under workspace/<name>/, creating folders as needed; content_b64 for binary files like images. Local only, nothing is uploaded; use push_src or upload_perchance to publish. Overwrites existing files."""
+    """Write any file under workspace/<name>/, creating folders as needed; content_b64 for binary files like images. Local only, nothing is uploaded; use push_src or upload_perchance to publish. Overwrites existing files. Arbitrary workspace file. Not write_local, which replaces a generator pane."""
     try:
         if (content is None) == (content_b64 is None):
             return _err("Give exactly one of content / content_b64")
@@ -626,7 +626,7 @@ async def write_file_local(name: Annotated[str, Field(description='Generator nam
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def read_file_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], as_b64: Annotated[bool, Field(description='Return content base64-encoded (for binary files)')] = False) -> str:
-    """Read any file under workspace/<name>/. Binary files return content_b64."""
+    """Read any file under workspace/<name>/. Binary files return content_b64. Arbitrary workspace file. Not read_local, which reads a generator pane as numbered lines."""
     try:
         fp = _safe_gen_path(name, path)
         if not fp.is_file():
@@ -652,7 +652,7 @@ async def read_file_local(name: Annotated[str, Field(description='Generator name
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def move_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], old_path: Annotated[str, Field(description='Current file path to rename/move from')], new_path: Annotated[str, Field(description='Destination file path to rename/move to')],
                    overwrite: Annotated[bool, Field(description='Overwrite the destination if it already exists')] = False) -> str:
-    """Rename/move a local src/ file (workspace/<name>/src/). Push with push_src after."""
+    """Rename/move a local src/ file (workspace/<name>/src/). Push with push_src after. Local workspace src/ rename, then push_src. Not move_src_live, which renames in the live session."""
     try:
         src = _safe_gen_path(name, f"src/{old_path}")
         dst = _safe_gen_path(name, f"src/{new_path}")
@@ -670,7 +670,7 @@ async def move_src(name: Annotated[str, Field(description='Generator name, the <
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def move_src_live(old_path: Annotated[str, Field(description='Current file path to rename/move from')], new_path: Annotated[str, Field(description='Destination file path to rename/move to')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False,
                         overwrite: Annotated[bool, Field(description='Overwrite the destination if it already exists')] = False) -> str:
-    """Rename/move a src/ file in the live session: read, write new (sha-verified), delete old."""
+    """Rename/move a src/ file in the live session: read, write new (sha-verified), delete old. Live session src/ rename. Not move_src, which renames only the local copy."""
     if old_path == new_path:
         return _err("old_path and new_path are the same")
     listing = await EDITOR.list_src_live()
@@ -707,7 +707,7 @@ async def push_src(name: Annotated[str, Field(description='Generator name, the <
     live session already started on this generator; writes/deletes go
     to the draft, then one save_live, then the manifest is re-checked.
     Remote files missing locally are deleted only with delete=true.
-    """
+     src/ only. Not push_all, which also syncs panes; not save_live, which saves the live editor state."""
     src_dir = WORKSPACE.root / name / "src"
     if not src_dir.is_dir():
         return _err(f"No local src dir: {src_dir}. Run pull first, or create it.")
@@ -792,7 +792,7 @@ async def diff_src(name: Annotated[str, Field(description='Generator name, the <
 
     Same plan push_src would apply: adds / changed / unchanged / deletes.
     Missing local src/ counts as empty (everything remote = deletes).
-    """
+     src/ files vs server. Not diff_local, which diffs a pane against proposed content."""
     src_dir = WORKSPACE.root / name / "src"
     if src_dir.is_dir():
         plan = json.loads(await push_src(name, dry_run=True))
@@ -816,7 +816,7 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
     panes are written live, src applied via push_src, one server save
     total, then remote panes + manifest re-verified. Remote src files
     missing locally are deleted only with delete=true.
-    """
+     Panes plus src/ from workspace. Not push_src (src/ only), not save_live (saves live editor, not workspace)."""
     gen_dir = WORKSPACE.root / name
     local_panes = {}
     for pane, fname in (("model", "main.pjs"), ("output", "index.html")):
@@ -914,7 +914,7 @@ async def history(name: Annotated[str, Field(description='Generator name, the <n
     applied push_all and before every undo, kept under
     .perchance-workspace/<name>/.history/ (newest 20). Use undo to
     restore one. Read-only: lists disk state, touches nothing remote.
-    """
+     Lists snapshots only, changes nothing. Not undo, which restores one."""
     snaps = WORKSPACE.list_history(name)
     return _ok(name=name, snapshots=snaps, count=len(snaps),
                note="undo(name) restores the newest; undo(name, steps=2) the one before that" if snaps else "No snapshots yet; one is taken before the next applied push_all")
@@ -928,7 +928,7 @@ async def undo(name: Annotated[str, Field(description='Generator name, the <name
     session is on this generator, pushes and saves it with the usual
     hash verification. Without a live session only the workspace is
     restored; start + push_all applies it. Src files are not restored.
-    """
+     Restores a snapshot. Not history, which only lists them."""
     snaps = WORKSPACE.list_history(name)
     if not snaps:
         return _err(f"No snapshots for '{name}'. One is taken before each applied push_all.")
@@ -949,7 +949,7 @@ async def undo(name: Annotated[str, Field(description='Generator name, the <name
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def save_live() -> str:
     """Save generator server-side (owned/collab only, profile must be logged in).
-    Chooses a draft if needed, calls app.saveGenerator(), verifies saved+not dirty."""
+    Chooses a draft if needed, calls app.saveGenerator(), verifies saved+not dirty. Saves live editor server-side. Not push_all, which uploads workspace files; unsaved workspace edits are not included."""
     return json.dumps(await EDITOR.save_live(), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -959,7 +959,7 @@ async def patch_live(
     new_string: Annotated[str, Field(description='Replacement text')],
     replace_all: Annotated[bool, Field(description='Replace every occurrence instead of requiring a unique match')] = False,
 ) -> str:
-    """Patch exact text in a live editor pane, workspace-backed so the edit persists and is verified by read-back. old_string must match uniquely unless replace_all is true; fails without changing anything if not found. Prefer patch_local for offline edits, write_live to replace a whole pane."""
+    """Patch exact text in a live editor pane, workspace-backed so the edit persists and is verified by read-back. old_string must match uniquely unless replace_all is true; fails without changing anything if not found. Prefer patch_local for offline edits, write_live to replace a whole pane. Exact text patch in live editor. Not patch_local, which edits disk only."""
     return json.dumps(
         await EDITOR.apply_patch(pane, old_string, new_string, replace_all=replace_all),
         ensure_ascii=False,
@@ -1021,7 +1021,7 @@ async def snapshot(frame: Annotated[str, Field(description="Where to run: 'page'
     List visible interactive elements (buttons, links, inputs) with
     selectors you can pass to click/type_text/press.
     frame: page | preview
-    """
+     Element list for clicking, no image. Not shot, which returns a screenshot file."""
     return json.dumps(await SESSION.snapshot(frame=frame, limit=limit),
                       ensure_ascii=False, indent=2, default=str)
 
@@ -1291,7 +1291,7 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
     uploaded URL hash-matches it.
     (temporary files get much higher size/quota limits).
     Returns url, size, deletion_url (delete within 3 days via delete_upload).
-    """
+     Permanent Perchance storage via plugin. Not upload_public, which is a temporary expiring public URL; not editable_set for stable-name text."""
     if not SESSION.running:
         return _err("No live session. Call start on a generator that "
                     "imports upload-plugin first.")
@@ -1395,7 +1395,7 @@ async def super_fetch(url: Annotated[str, Field(description='Full URL to open or
     Needs live session on a generator importing:
       superFetch = {import:super-fetch-plugin}
     Returns status, content_type, text (truncated at 60k chars).
-    """
+     Any URL via CORS proxy. Not fetch_generator, which fetches a Perchance generator's source panes."""
     if not SESSION.running:
         return _err("No live session. Call start first.")
     headers = {}
@@ -1477,7 +1477,7 @@ async def editable_set(name: Annotated[str, Field(description='Generator name, t
     First call creates it and returns an edit_key: SAVE IT, later calls
     need it to replace the text. Needs live session, generator importing
     upload = {import:upload-plugin}.
-    """
+     Stable-name text that updates in place. Not upload_perchance, which creates a new file URL each time."""
     if not SESSION.running:
         return _err("No live session. Call start first.")
     key_js = json.dumps(edit_key) if edit_key else "undefined"
@@ -1640,7 +1640,7 @@ async def upload_public(
 
     expiry: 1h | 12h | 24h | 72h. Give exactly one of path / content.
     Anyone with the URL can fetch it until expiry; never upload secrets.
-    """
+     Temporary expiring public URL (Litterbox). Not upload_perchance for permanent Perchance storage."""
     if bool(path) == bool(content):
         return _err("Give exactly one of path / content")
     try:
@@ -1732,7 +1732,7 @@ async def server_rpc(method: Annotated[str, Field(description='HTTP method: GET,
     self.rpc = {method: (ctx, data) => "..."} in the x-server-plugin
     script (see server_set_code). Needs live session, saved generator
     (production server) or unsaved (editor emulator).
-    """
+     Call a server function and wait for its reply. Not server_message, which sends without expecting a function result."""
     if not SESSION.running:
         return _err("No live session. Call start first.")
     body = (f"out.result = await s.rpc[{json.dumps(method)}]({json.dumps(data)});")
@@ -1748,7 +1748,7 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
     message (server self.onmessage receives {type:'message', conn, data}),
     collect any messages the server sends back for wait_ms. Needs live
     session.
-    """
+     Send a plain message to the server socket. Not server_rpc, which calls a named function for a return value."""
     if not SESSION.running:
         return _err("No live session. Call start first.")
     wait_ms = max(0, min(wait_ms, 30000))
