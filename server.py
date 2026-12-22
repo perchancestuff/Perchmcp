@@ -743,13 +743,13 @@ async def push_src(name: Annotated[str, Field(description='Generator name, the <
             "local_files": {k: {"size": v["size"], "sha256": v["sha256"]}
                             for k, v in local.items()}}
     if dry_run:
-        return _ok(name=name, dry_run=True, plan=plan,
+            return _ok(name=name, dry_run=True, plan=plan,
                    note="Re-run with dry_run=false to apply"
                         + ("; deletes also need delete=true." if deletes else "."))
     apply_deletes = deletes if delete else []
     skipped_deletes = [] if delete else deletes
     if not adds and not changed and not apply_deletes:
-        return _ok(name=name, dry_run=False, applied=False, plan=plan,
+            return _ok(name=name, dry_run=False, applied=False, plan=plan,
                    skipped_deletes=skipped_deletes, note="Nothing to push.")
     if not SESSION.running or SESSION.generator_name != name:
         return _err(f"Live session is not on '{name}' "
@@ -767,7 +767,7 @@ async def push_src(name: Annotated[str, Field(description='Generator name, the <
         return _err("Some src writes/deletes failed; NOT saved.",
                     plan=plan, failed=failed, results=results)
     if not save:
-        return _ok(name=name, dry_run=False, applied=True, saved=False,
+            return _ok(name=name, dry_run=False, applied=True, saved=False,
                    plan=plan, skipped_deletes=skipped_deletes,
                    results=results, verified=None,
                    note="Src written to draft only; caller must save_live.")
@@ -850,12 +850,12 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
     src_work = bool(src_plan.get("adds") or src_plan.get("changed")
                     or (delete and src_plan.get("deletes")))
     if dry_run:
-        return _ok(name=name, dry_run=True, plan=plan,
+            return _ok(name=name, dry_run=True, plan=plan,
                    note="Re-run with dry_run=false to apply"
                         + ("; src deletes also need delete=true."
                            if src_plan.get("deletes") and not delete else "."))
     if not changed_panes and not src_work:
-        return _ok(name=name, dry_run=False, applied=False, plan=plan,
+            return _ok(name=name, dry_run=False, applied=False, plan=plan,
                    note="Nothing to push.")
     if not SESSION.running or SESSION.generator_name != name:
         return _err(f"Live session is not on '{name}' "
@@ -920,8 +920,8 @@ async def history(name: Annotated[str, Field(description='Generator name, the <n
                note="undo(name) restores the newest; undo(name, steps=2) the one before that" if snaps else "No snapshots yet; one is taken before the next applied push_all")
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
-async def undo(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], steps: Annotated[int, Field(description='How many snapshots back to restore; 1 is the most recent pre-push state')] = 1) -> str:
-    """Ctrl+Z for agent edits: restore panes from a pre-push snapshot.
+async def undo(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], steps: Annotated[int, Field(description='How many snapshots back to restore; 1 is the most recent pre-push state')] = 1, dry_run: Annotated[bool, Field(description='Report the restore diff and remote divergence without writing anything; set false to apply')] = True) -> str:
+    """Ctrl+Z for agent edits: restore panes from a pre-push snapshot. dry_run=true (default) only reports the diff and whether the remote diverged (browser edit since last push); nothing is written.
 
     Snapshots current local panes first (so undo is itself undoable),
     restores the chosen snapshot into the workspace, and if a live
@@ -938,6 +938,23 @@ async def undo(name: Annotated[str, Field(description='Generator name, the <name
     gen_dir = WORKSPACE.root / name
     cur_m = (gen_dir / "main.pjs").read_text(encoding="utf-8") if (gen_dir / "main.pjs").is_file() else ""
     cur_o = (gen_dir / "index.html").read_text(encoding="utf-8") if (gen_dir / "index.html").is_file() else ""
+    snap_dir = gen_dir / ".history" / target["id"]
+    tgt_m = (snap_dir / "main.pjs").read_text(encoding="utf-8")
+    tgt_o = (snap_dir / "index.html").read_text(encoding="utf-8")
+    remote = await API.fetch_generator(name)
+    rem_m = (remote.get("modelText") or "") if remote.get("ok") else None
+    rem_o = (remote.get("outputTemplate") or "") if remote.get("ok") else None
+    diverged = rem_m is not None and (rem_m, rem_o) != (cur_m, cur_o) and (rem_m, rem_o) != (tgt_m, tgt_o)
+    if dry_run:
+        return _ok(name=name, dry_run=True, would_restore=target["id"],
+               model_changed=cur_m != tgt_m, output_changed=cur_o != tgt_o,
+               model_diff=WORKSPACE.diff_lines(cur_m, tgt_m)[:200],
+               output_diff=WORKSPACE.diff_lines(cur_o, tgt_o)[:200],
+               remote_diverged=diverged,
+               remote_diff=(WORKSPACE.diff_lines(rem_m, tgt_m)[:200] if diverged else []),
+               note="Nothing written. Call undo(dry_run=false) to apply." + (" Remote differs from both local and snapshot: someone may have edited in the browser, applying would overwrite that." if diverged else ""))
+    if diverged and SESSION.running and SESSION.generator_name == name:
+        return _err("Remote changed since last push (browser edit?); undo would overwrite it. Nothing restored.", remote_diverged=True, model_diff=WORKSPACE.diff_lines(rem_m, tgt_m)[:200], output_diff=WORKSPACE.diff_lines(rem_o, tgt_o)[:200])
     pre = WORKSPACE.snapshot_history(name, cur_m, cur_o, "pre-undo")
     restored = WORKSPACE.restore_history(name, target["id"])
     if SESSION.running and SESSION.generator_name == name:
