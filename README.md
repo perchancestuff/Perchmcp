@@ -95,6 +95,12 @@ generateText = {import:ai-text-plugin}
 
 Then, with a live session on that generator, `generate_text` takes an `instruction` (plus optional `start_with` / `stop_sequences`) and `generate_image` takes a `prompt` and `resolution` (`512x512`, `512x768`, `768x512`), saving the PNG under `.perchance-workspace/<name>/generated/` and returning path/bytes/sha256/inputs. Missing import? The tool errors with the exact line to add. Note: importing AI plugins shows an ad to non-logged-in visitors of your generator. That's how Perchance funds the GPUs.
 
+### Server code (server-plugin)
+
+Generators can run real server-side JS via server-plugin. `server_set_code` writes the server script block into the HTML pane (adding the `createServerSocket = {import:server-plugin}` import if missing), saves, and hot-refreshes. Test it from your MCP client: `server_rpc` calls a method, `server_message` sends a plain message and collects replies.
+
+Handlers are synchronous and events are objects (`{type, conn, data}`). Also available: `state` (a `Uint8Array`), `pubsub.publish` / `conn.subscribe`, `setTickInterval(ms)` + `self.ontick`, and `jobs.*` with results delivered to `self.onjobresult` as `{kind, tag, value}`. Exercised live by `tests/test_plugins.py`.
+
 ### Saving for real
 
 `save_live` (and `save: true` on src writes) does a real server save via `app.saveGenerator()`, verified `saved` + not dirty. It needs the persistent browser profile logged into an account that owns or collab-edits the generator: log in once via the login modal in a live session and the profile keeps it. Draft-only writes (`save: false`, the default) persist nothing server-side.
