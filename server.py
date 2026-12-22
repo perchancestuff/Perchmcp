@@ -21,7 +21,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server.fastmcp import FastMCP
+except ModuleNotFoundError:
+    raise SystemExit(
+        "perch: 'mcp' not found in this Python (" + sys.executable + ").\n"
+        "Run with the venv Python, e.g. ~/perch/.venv/bin/python server.py\n"
+        "Install deps there: pip install -r requirements.txt "
+        "(pins mcp==1.30.0; v2 breaks the FastMCP import).")
 
 from core.api import PerchanceAPI
 from core.browser import BrowserSession
