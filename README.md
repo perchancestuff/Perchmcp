@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml) [![perch MCP server](https://glama.ai/mcp/servers/perchancestuff/Perchmcp/badges/card.svg)](https://glama.ai/mcp/servers/perchancestuff/Perchmcp)
 
-Pull a generator's source without a browser, edit it on disk with structure-aware tools, push it back live, save it for real, and even call Perchance's own AI text/image plugins, all from your MCP client. 66 tools, Python, stdio.
+Pull a generator's source without a browser, edit it on disk with structure-aware tools, push it back live, save it for real, and even call Perchance's own AI text/image plugins, all from your MCP client. 68 tools, Python, stdio.
 
 Built so agents can work long sessions without losing context: **files on disk are the source of truth**, not chat history.
 
@@ -13,11 +13,23 @@ Built so agents can work long sessions without losing context: **files on disk a
 - **Read any generator**: lists pane, HTML pane, and saved `src/` files, browser-free, straight from Perchance's public APIs
 - **Understand the DSL**: outline, analyze, grep, and find lists with weights, empty lists, and cross-references surfaced
 - **Edit safely**: semantic list edits or exact patches, with diffs before anything goes live
+- **Undo anything**: a snapshot of the remote panes is taken before every applied `push_all`; `history` lists them, `undo` restores one and re-saves with hash verification. Ctrl+Z for agent edits
 - **Sync everything**: `push_all` sends panes + `src/` up in one reviewed, dry-run-first plan and verifies the save by hash
 - **Drive the live editor**: Playwright session for preview, screenshots, clicks, eval, and console errors
 - **Generate with Perchance AI**: `generate_text` / `generate_image` through the plugins inside your live generator
 
 ## Quick start
+
+One line, no clone:
+
+```bash
+uvx perch-mcp          # or: pipx install perch-mcp
+uvx perch-mcp doctor   # checks Python, browser, workspace; prints MCP config
+```
+
+Register `uvx` with args `["perch-mcp"]` in your MCP client. Live-editor tools also need a browser: `playwright install firefox`.
+
+From source instead:
 
 ```bash
 git clone https://github.com/perchancestuff/Perchmcp.git
@@ -47,15 +59,15 @@ Point your MCP client at the **venv Python** (sample in [`examples/claude_deskto
 
 Windows: `C:\\path\\to\\Perchmcp\\.venv\\Scripts\\python.exe`. Workspace dirs are cwd-relative, so set the client cwd to the repo root if it supports that, and pulls land in one place.
 
-Running `server.py` directly in a terminal just sits there waiting for an MCP client. That's normal, it hasn't hung. `Ctrl+C` to stop. It prints a tool summary first; `python server.py --tools` prints just that and exits.
+Running `server.py` directly in a terminal just sits there waiting for an MCP client. That's normal, it hasn't hung. `Ctrl+C` to stop. It prints a tool summary first; `python server.py --tools` prints just that and exits. `python server.py doctor` checks your install and prints a ready-to-paste MCP config.
 
 ### Read-only mode and tool profiles
 
 Inspecting a generator you don't own? Start read-only: `python server.py --read-only` (or `PERCH_READ_ONLY=1`).
 
-Only 15 browser-free read tools register (pull, fetch, outline, analyze, grep, diffs). No `eval_js`, no writes, no save, and no `start`, so there is no logged-in browser session for a prompt-injected generator to reach. The boundary is registration, not instructions to the model. Note `pull` still writes the local workspace copy; read-only means your Perchance account, not your disk. In read-only mode `pull` ignores `force=True`, so it cannot overwrite your local edits. Flags fail closed: an unknown flag or an unrecognized `PERCH_READ_ONLY` value stops the server with an error instead of silently registering everything.
+Only 16 browser-free read tools register (pull, fetch, outline, analyze, grep, diffs, history). No `eval_js`, no writes, no save, and no `start`, so there is no logged-in browser session for a prompt-injected generator to reach. The boundary is registration, not instructions to the model. Note `pull` still writes the local workspace copy; read-only means your Perchance account, not your disk. In read-only mode `pull` ignores `force=True`, so it cannot overwrite your local edits. Flags fail closed: an unknown flag or an unrecognized `PERCH_READ_ONLY` value stops the server with an error instead of silently registering everything.
 
-To trim context instead, `--profile=core` registers 20 tools (browser-free plus local edits), `--profile=live` registers 49 (adds live session, UI, and sync), and the default `full` registers all 66. `PERCH_PROFILE` works too. Check any mode with `python server.py --read-only --tools`.
+To trim context instead, `--profile=core` registers 21 tools (browser-free plus local edits), `--profile=live` registers 51 (adds live session, UI, sync, and undo), and the default `full` registers all 68. `PERCH_PROFILE` works too. Check any mode with `python server.py --read-only --tools`.
 
 ### Registering with other clients
 
@@ -71,15 +83,17 @@ it lets you; a full Cloudflare recovery ladder can outlast short ceilings.
 Desktop above. **VS Code** uses the same shape under a `servers` key in
 `.vscode/mcp.json`.
 
-**Hermes:** `hermes mcp add perch --command "/absolute/path/to/Perchmcp/.venv/bin/python" --connect-timeout 120 --args "/absolute/path/to/Perchmcp/server.py"`,
+**【entity-Hermes¦canonical_name=Hermes】:** `hermes mcp add perch --command "/absolute/path/to/Perchmcp/.venv/bin/python" --connect-timeout 120 --args "/absolute/path/to/Perchmcp/server.py"`,
 then start a new session or `/reload-mcp` and confirm with `hermes mcp test perch`.
 
 ### Verify the install
 
-Run `.venv/bin/python server.py --tools`: it prints the tool summary
-(66 tools) and exits. From your MCP client, call `workspace_status`; it
-answers immediately, no browser session needed. Works with `mcp` SDK
-v1 and v2 clients, no protocol configuration needed.
+Run `perch doctor` (or `.venv/bin/python server.py doctor`): it checks
+Python, packages, browser, and workspace, then prints MCP config.
+`--tools` prints the tool summary (68 tools) and exits. From your MCP
+client, call `workspace_status`; it answers immediately, no browser
+session needed. Works with `mcp` SDK v1 and v2 clients, no protocol
+configuration needed.
 
 ### First things to ask your agent
 
@@ -87,16 +101,17 @@ v1 and v2 clients, no protocol configuration needed.
 Pull the "tutorial" generator and outline its lists.
 Add a phoenix (weight 0.5) to the animal list, show me the diff, then push it live.
 Add image generation to my generator and generate a zebra on an island.
+Undo that last push.
 ```
 
 ## Tools
 
 | Group | Tools | Needs browser? |
 |---|---|---|
-| Read & analyze | `pull` `fetch_generator` `list_src` `get_src` `workspace_status` `read_local` `outline` `analyze_lists` `grep_source` `find_list` | No |
+| Read & analyze | `pull` `fetch_generator` `list_src` `get_src` `workspace_status` `read_local` `outline` `analyze_lists` `grep_source` `find_list` `history` | No |
 | Edit locally | `edit_list` `patch_local` `write_local` `write_file_local` `read_file_local` `move_src` `diff_local` `diff_src` | No |
 | Live session | `start` `status` `stop` `navigate` `read_live` `write_live` `patch_live` `copy_lines` `refresh` `console_errors` | Yes |
-| Sync & save | `init_src_draft` `list_src_live` `read_src_live` `write_src_live` `delete_src_live` `move_src_live` `push_src` `push_all` `save_live` | Yes |
+| Sync & save | `init_src_draft` `list_src_live` `read_src_live` `write_src_live` `delete_src_live` `move_src_live` `push_src` `push_all` `save_live` `undo` | Yes |
 | UI automation | `eval_js` `click` `hover` `type_text` `press` `snapshot` `wait` `set_viewport` `shot` `batch` | Yes |
 | Perchance AI | `generate_image` `generate_text` | Yes |
 | Plugins | `super_fetch` `kv_get` `kv_set` `kv_delete` `kv_keys` `editable_set` `editable_get` `dynamic_import` `generator_stats` `comments_embed` `server_set_code` `server_rpc` `server_message` | Yes |
@@ -112,9 +127,14 @@ Call `help_tools` from your client for the guided tour.
 pull {name}  ->  outline / analyze_lists  ->  edit_list or patch_local
 ->  diff_local  ->  start {name}  ->  push_all {name}            (dry run, review the plan)
 ->  push_all {name, dry_run: false}  ->  verified by hash
+->  undo {name}   (if it was a mistake)
 ```
 
-`push_all` diffs local `main.pjs`/`index.html` against remote by sha256 (with unified diffs) plus the whole `src/` tree, defaults to `dry_run: true`, and only deletes remote `src/` files with `delete: true`. Applying writes src to the draft first, then changed panes live, then one real save, then re-verifies remote panes and the src manifest.
+`push_all` diffs local `main.pjs`/`index.html` against remote by sha256 (with unified diffs) plus the whole `src/` tree, defaults to `dry_run: true`, and only deletes remote `src/` files with `delete: true`. Applying snapshots the current remote panes to `.history/` first, writes src to the draft, then changed panes live, then one real save, then re-verifies remote panes and the src manifest.
+
+### Undo
+
+Perchance can't Ctrl+Z an agent's edit. perch can. Before every applied `push_all`, the remote panes are snapshotted under `.perchance-workspace/<name>/.history/<timestamp>/` (newest 20 kept). `history {name}` lists snapshots with hashes and line counts. `undo {name}` snapshots your current local panes first (so undo is itself undoable), restores the newest snapshot into the workspace, and if a live session is on that generator, pushes and saves it with the usual hash verification. `undo {name, steps: 2}` goes one further back. Without a live session only the workspace is restored. Src files are not part of snapshots.
 
 ### src/ files
 
@@ -167,6 +187,7 @@ Handlers are synchronous and events are objects (`{type, conn, data}`). Also ava
     meta.json
     src/           # saved src/ files, synced both ways
     generated/     # generate_image output PNGs
+    .history/      # pre-push pane snapshots for undo (newest 20)
 .perchance-browser/  # persistent browser profile (login lives here)
 ```
 
@@ -178,6 +199,7 @@ Both are gitignored. Never commit `.perchance-browser/`. It holds your Perchance
 |---|---|
 | `No module named 'mcp'` | Wrong Python. Use `.venv/bin/python` in the client config |
 | Server "hangs" in terminal | It's a stdio server waiting for a client. Normal |
+| Not sure what's broken | Run `perch doctor` |
 | Live start blocked / Cloudflare | Retry, or `start {headed: true}`; the ladder fails over engines automatically |
 | `root.generateImage missing` | Add the plugin import to the lists pane, save, refresh |
 | Save doesn't persist | Log into the owning account in the live session first; check `save_live` result `state`/`dirty` |
