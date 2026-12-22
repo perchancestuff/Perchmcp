@@ -7,7 +7,12 @@ Stable public endpoints (documented in platform plugins):
       `code` is the lists pane (main.pjs). Public + backwards-compatible.
   - GET /api/downloadGenerator?generatorName=NAME&listsOnly=true
       → plain-text lists (fallback)
-  - GET /api/getGeneratorHtml?generatorName=NAME
+  - GET /api/generatorPageDataVersion/NAME
+  -> { lastEditTime, saveCount, editorPayloadRevision, schema, isPrivate }
+- GET /api/generatorPageData/NAME/<lastEditTime>-<saveCount>-<rev>-<schema>
+  -> { generator: { modelText, outputTemplate, srcManifest: {path:{key,size}} } }
+  Saved src bytes: https://user.uploads.dev/file/<key>
+- GET /api/getGeneratorHtml?generatorName=NAME
       → HTML panel (output / index.html)
 """
 
@@ -198,49 +203,106 @@ class PerchanceAPI:
 
         return result
 
+    async def _fetch_src_manifest(self, name: str) -> dict[str, Any]:
+        """Saved src/ manifest via generatorPageData (browser-free).
+
+        Flow: generatorPageDataVersion -> lastEditTime/saveCount/
+        editorPayloadRevision/schema, then
+        generatorPageData/<name>/<lastEditTime>-<saveCount>-<rev>-<schema>
+        whose generator.srcManifest maps path -> {key, size}.
+        File bytes live at https://user.uploads.dev/file/<key>.
+        """
+        client = await self._get_client()
+        try:
+            r = await client.get(f"{BASE}/api/generatorPageDataVersion/{name}")
+            if r.status_code != 200:
+                return {"ok": False, "name": name,
+                        "error": f"generatorPageDataVersion HTTP {r.status_code}"}
+            v = r.json()
+        except Exception as e:
+            return {"ok": False, "name": name, "error": str(e)}
+        last = v.get("lastEditTime")
+        suffix = "{}-{}-{}-{}".format(
+            last, v.get("saveCount", 1),
+            v.get("editorPayloadRevision", 2), v.get("schema", 2))
+        url = f"{BASE}/api/generatorPageData/{name}/{suffix}"
+        try:
+            r = await client.get(url)
+            if r.status_code != 200:
+                return {"ok": False, "name": name, "version": v,
+                        "error": f"generatorPageData HTTP {r.status_code}",
+                        "source": url}
+            data = r.json()
+        except Exception as e:
+            return {"ok": False, "name": name, "version": v, "error": str(e)}
+        gen = data.get("generator") or {}
+        manifest = gen.get("srcManifest") or data.get("srcManifest") or {}
+        if not isinstance(manifest, dict):
+            manifest = {}
+        return {"ok": True, "name": name, "version": v,
+                "manifest": manifest, "source": url,
+                "is_private": v.get("isPrivate", gen.get("isPrivate"))}
+
     async def list_src(self, name: str) -> dict[str, Any]:
-        """Src listing is not a stable public API — be honest."""
+        """Browser-free list of saved src/ files (path -> {key,size}).
+
+        Owner-saved files only; collab-pending/unsaved draft files are
+        not in srcManifest and require a live session (list_src_live).
+        """
+        m = await self._fetch_src_manifest(name)
+        if not m.get("ok"):
+            return m
+        files = m["manifest"]
         return {
-            "ok": False,
-            "name": name,
-            "error": (
-                "No stable public src/ listing API. "
-                "Collab pending files require a live editor session."
-            ),
-            "hint": "Use start + eval_js against window.srcState for room state.",
+            "ok": True, "name": name, "files": files,
+            "file_count": len(files),
+            "total_bytes": sum(int((e or {}).get("size") or 0)
+                               for e in files.values()),
+            "last_edit_time": (m.get("version") or {}).get("lastEditTime"),
+            "is_private": m.get("is_private"),
+            "source": m.get("source"),
         }
 
     async def fetch_src_file(self, name: str, path: str) -> dict[str, Any]:
-        """Best-effort single src file fetch."""
+        """Browser-free fetch of one saved src/ file by path.
+
+        Resolves path -> key via srcManifest, downloads
+        user.uploads.dev/file/<key>, verifies size when known.
+        """
+        m = await self._fetch_src_manifest(name)
+        if not m.get("ok"):
+            return {**m, "path": path}
+        entry = (m["manifest"] or {}).get(path)
+        if not entry or not entry.get("key"):
+            return {"ok": False, "name": name, "path": path,
+                    "error": "path not in saved srcManifest "
+                             "(unsaved/collab-pending needs live session)",
+                    "available": sorted((m["manifest"] or {}).keys())}
+        key = entry["key"]
+        url = f"https://user.uploads.dev/file/{key}"
         client = await self._get_client()
-        candidates = [
-            f"{BASE}/api/getSrcFile?generatorName={name}&path={path}",
-            f"https://user.uploads.perchance.org/{name}/{path}",
-            f"https://user.uploads.dev/file/{path}",
-        ]
-        for url in candidates:
-            try:
-                r = await client.get(url)
-                if r.status_code == 200 and len(r.content) > 0:
-                    try:
-                        text = r.text
-                    except Exception:
-                        text = None
-                    return {
-                        "ok": True,
-                        "name": name,
-                        "path": path,
-                        "size": len(r.content),
-                        "content": text,
-                        "binary": text is None,
-                        "sha256": hashlib.sha256(r.content).hexdigest()[:16],
-                        "source": url,
-                    }
-            except Exception:
-                continue
-        return {
-            "ok": False,
-            "name": name,
-            "path": path,
-            "error": "Could not fetch src file via public endpoints. Need live session.",
+        try:
+            r = await client.get(url)
+        except Exception as e:
+            return {"ok": False, "name": name, "path": path, "error": str(e)}
+        if r.status_code != 200:
+            return {"ok": False, "name": name, "path": path, "key": key,
+                    "error": f"uploads HTTP {r.status_code}", "source": url}
+        content = r.content
+        expected = entry.get("size")
+        out: dict[str, Any] = {
+            "ok": True, "name": name, "path": path, "key": key,
+            "size": len(content), "expected_size": expected,
+            "size_verified": expected is None or len(content) == int(expected),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "source": url,
         }
+        try:
+            out["content"] = content.decode("utf-8")
+            out["binary"] = False
+        except UnicodeDecodeError:
+            import base64
+            out["content"] = None
+            out["content_b64"] = base64.b64encode(content).decode()
+            out["binary"] = True
+        return out

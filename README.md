@@ -128,6 +128,12 @@ A sample config is included in this repo as `claude_desktop_config.json`.
 ### Browser-free (source of truth)
 `pull` · `fetch_generator` · `list_src` · `get_src` · `workspace_status` · `read_local` · `outline` · `analyze_lists` · `grep_source` · `find_list` · `edit_list` · `patch_local` · `write_local` · `diff_local`
 
+`list_src` / `get_src` are browser-free for **saved** src/ files:
+`generatorPageDataVersion` -> `generatorPageData/<name>/<lastEditTime>-<saveCount>-<editorPayloadRevision>-<schema>`
+gives `generator.srcManifest` (path -> `{key,size}`), bytes at
+`user.uploads.dev/file/<key>`, size-verified + sha256 returned.
+Unsaved/collab-pending files aren't in the manifest; use `list_src_live`.
+
 ### Live session
 `start` · `status` · `stop` · `navigate` · `read_live` · `write_live` · `patch_live` · `refresh`
 

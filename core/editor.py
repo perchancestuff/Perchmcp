@@ -427,6 +427,9 @@ class LiveEditor:
             raw = base64.b64decode(content_b64)
         else:
             return {"ok": False, "error": "content or content_b64 required"}
+        init = await self.init_src_draft()
+        if not init.get("ok"):
+            return {"ok": False, "error": "init_src_draft failed", "init": init}
         b64 = base64.b64encode(raw).decode()
         res = await self._src_eval(f"""async () => {{
             const ss = window.srcState;
@@ -459,6 +462,9 @@ class LiveEditor:
 
     async def delete_src_live(self, path: str, save: bool = False) -> dict[str, Any]:
         import json
+        init = await self.init_src_draft()
+        if not init.get("ok"):
+            return {"ok": False, "error": "init_src_draft failed", "init": init}
         res = await self._src_eval(f"""async () => {{
             const ss = window.srcState;
             if (!ss) return {{ok:false, error:'window.srcState missing'}};
@@ -478,5 +484,5 @@ class LiveEditor:
         if out.get("ok") or save:
             out["path"] = path
             out["verified"] = not out.get("present_after")
-            out["ok"] = bool(out["verified"])
+            out["ok"] = bool(out["verified"]) and (not save or bool(out.get("saved")))
         return out

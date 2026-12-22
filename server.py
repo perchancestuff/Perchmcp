@@ -98,7 +98,7 @@ async def fetch_generator(name: str) -> str:
 @mcp.tool()
 async def list_src(name: str) -> str:
     """
-    Browser-free best-effort list of generator src/ files (owner-saved only).
+    Browser-free list of saved generator src/ files via srcManifest.
     Collab pending files require a live session.
     """
     try:
@@ -109,7 +109,7 @@ async def list_src(name: str) -> str:
 
 @mcp.tool()
 async def get_src(name: str, path: str) -> str:
-    """Browser-free fetch of a single src/ file by path."""
+    """Browser-free fetch of a saved src/ file by path (manifest -> uploads key, size+sha256 verified)."""
     try:
         data = await API.fetch_src_file(name, path)
         if data.get("content") and len(str(data["content"])) > 60_000:
