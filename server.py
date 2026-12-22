@@ -20,7 +20,9 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
+from pydantic import Field
+from mcp.types import ToolAnnotations
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP  # SDK v2
@@ -76,9 +78,9 @@ def _err(msg: str, **kwargs: Any) -> str:
 # ===========================================================================
 
 
-@mcp.tool()
-async def pull(name: str, write_files: bool = True, include_src: bool = True,
-               force: bool = False) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def pull(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], write_files: Annotated[bool, Field(description='Write fetched source into the local workspace (default true)')] = True, include_src: Annotated[bool, Field(description='Also download saved src/ files into the workspace')] = True,
+               force: Annotated[bool, Field(description='Force the operation even if state already exists')] = False) -> str:
     """
     Browser-free: fetch generator source (main.pjs + index.html) into local workspace.
     Conflict check: if local files were edited since the last pull (baseline
@@ -143,8 +145,8 @@ async def pull(name: str, write_files: bool = True, include_src: bool = True,
     except Exception as e:
         return _err(str(e), name=name)
 
-@mcp.tool()
-async def fetch_generator(name: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def fetch_generator(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """
     Browser-free: return modelText + outputTemplate without writing files.
     """
@@ -161,8 +163,8 @@ async def fetch_generator(name: str) -> str:
         return _err(str(e), name=name)
 
 
-@mcp.tool()
-async def list_src(name: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def list_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """
     Browser-free list of saved generator src/ files via srcManifest.
     Collab pending files require a live session.
@@ -173,8 +175,8 @@ async def list_src(name: str) -> str:
         return _err(str(e))
 
 
-@mcp.tool()
-async def get_src(name: str, path: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def get_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')]) -> str:
     """Browser-free fetch of a saved src/ file by path (manifest -> uploads key, size+sha256 verified)."""
     try:
         data = await API.fetch_src_file(name, path)
@@ -185,8 +187,8 @@ async def get_src(name: str, path: str) -> str:
         return _err(str(e))
 
 
-@mcp.tool()
-async def workspace_status(name: str | None = None) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def workspace_status(name: Annotated[str | None, Field(description='Generator name, the <name> in perchance.org/<name>')] = None) -> str:
     """Show local workspace status for one generator or list all."""
     if name:
         return _ok(**WORKSPACE.status(name))
@@ -194,12 +196,9 @@ async def workspace_status(name: str | None = None) -> str:
     return _ok(generators=gens, root=str(WORKSPACE.root))
 
 
-@mcp.tool()
-async def read_local(name: str, pane: str = "model", offset: int = 1, limit: int = 200) -> str:
-    """
-    Read local workspace pane as numbered lines (1-indexed).
-    pane: model (main.pjs) | output (index.html)
-    """
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def read_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model", offset: Annotated[int, Field(description='1-indexed line number to start reading from')] = 1, limit: Annotated[int, Field(description='Maximum number of lines or items to return')] = 200) -> str:
+    """Read a pane from the local workspace as numbered lines; pull the generator first if it is not there yet. offset/limit page through large panes. Read-only; use grep_source to search, read_live for unsaved editor state."""
     try:
         text = WORKSPACE.read_pane(name, pane)
         lines = text.splitlines()
@@ -219,8 +218,8 @@ async def read_local(name: str, pane: str = "model", offset: int = 1, limit: int
         return _err(str(e))
 
 
-@mcp.tool()
-async def outline(name: str, pane: str = "model", limit: int = 200) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def outline(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model", limit: Annotated[int, Field(description='Maximum number of lines or items to return')] = 200) -> str:
     """
     DSL-aware outline of lists/imports in main.pjs (or raw structure for HTML).
     Prefer over reading entire 40k-line files.
@@ -245,11 +244,9 @@ async def outline(name: str, pane: str = "model", limit: int = 200) -> str:
         return _err(str(e))
 
 
-@mcp.tool()
-async def analyze_lists(name: str) -> str:
-    """
-    Semantic analysis of main.pjs: empty lists, weights, undefined refs, unused lists.
-    """
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def analyze_lists(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
+    """Analyze main.pjs list structure: empty lists, item weights, undefined [references], and duplicate names. Read-only, auto-pulls the generator if not in the workspace. Use outline for a quick map, find_list for one list's contents."""
     try:
         if not WORKSPACE.exists(name):
             await API.pull(name, WORKSPACE.root)
@@ -261,15 +258,15 @@ async def analyze_lists(name: str) -> str:
         return _err(str(e))
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def grep_source(
-    name: str,
-    pattern: str,
-    pane: str = "model",
-    ignore_case: bool = True,
-    max_matches: int = 40,
+    name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
+    pattern: Annotated[str, Field(description='Regex pattern to search for')],
+    pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model",
+    ignore_case: Annotated[bool, Field(description='Case-insensitive matching (default true)')] = True,
+    max_matches: Annotated[int, Field(description='Maximum matches to return (default 40)')] = 40,
 ) -> str:
-    """Regex grep over local workspace pane."""
+    """Regex-search one pane of a generator in the local workspace, auto-pulling it first if missing. Returns matching lines with line numbers as JSON. Prefer this over read_local when hunting a symbol or string; use find_list when you want a whole named list."""
     try:
         if not WORKSPACE.exists(name):
             await API.pull(name, WORKSPACE.root)
@@ -282,8 +279,8 @@ async def grep_source(
         return _err(str(e))
 
 
-@mcp.tool()
-async def find_list(name: str, list_name: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def find_list(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], list_name: Annotated[str, Field(description='Name of a list defined in main.pjs')]) -> str:
     """Return line range and items for a named list in main.pjs."""
     try:
         if not WORKSPACE.exists(name):
@@ -296,16 +293,16 @@ async def find_list(name: str, list_name: str) -> str:
         return _err(str(e))
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def edit_list(
-    name: str,
-    list_name: str,
-    add_item: str | None = None,
-    old_text: str | None = None,
-    new_text: str | None = None,
-    weight: float | None = None,
-    index: int | None = None,
-    apply_live: bool = False,
+    name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
+    list_name: Annotated[str, Field(description='Name of a list defined in main.pjs')],
+    add_item: Annotated[str | None, Field(description='Item text to append to the list (add mode)')] = None,
+    old_text: Annotated[str | None, Field(description='Existing item text to replace (edit mode)')] = None,
+    new_text: Annotated[str | None, Field(description='New item text (edit mode)')] = None,
+    weight: Annotated[float | None, Field(description='Perchance weight for the item, e.g. 2 makes it twice as likely')] = None,
+    index: Annotated[int | None, Field(description='Zero-based position to insert at; omit to append')] = None,
+    apply_live: Annotated[bool, Field(description='Also apply the edit to the live editor session')] = False,
 ) -> str:
     """
     Semantic list edit on main.pjs.
@@ -351,14 +348,14 @@ async def edit_list(
         return _err(str(e))
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def patch_local(
-    name: str,
-    pane: str,
-    old_string: str,
-    new_string: str,
-    replace_all: bool = False,
-    apply_live: bool = False,
+    name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
+    pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")],
+    old_string: Annotated[str, Field(description='Exact existing text to find; must match uniquely unless replace_all')],
+    new_string: Annotated[str, Field(description='Replacement text')],
+    replace_all: Annotated[bool, Field(description='Replace every occurrence instead of requiring a unique match')] = False,
+    apply_live: Annotated[bool, Field(description='Also apply the edit to the live editor session')] = False,
 ) -> str:
     """
     Exact text patch on local workspace pane.
@@ -386,9 +383,9 @@ async def patch_local(
         return _err(str(e))
 
 
-@mcp.tool()
-async def write_local(name: str, pane: str, content: str | None = None,
-                      content_b64: str | None = None) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def write_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
+                      content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None) -> str:
     """Replace entire local pane content. content_b64 for binary-safe writes."""
     try:
         if (content is None) == (content_b64 is None):
@@ -412,8 +409,8 @@ async def write_local(name: str, pane: str, content: str | None = None,
         return _err(str(e))
 
 
-@mcp.tool()
-async def diff_local(name: str, pane: str, new_content: str, context: int = 2) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def diff_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], new_content: Annotated[str, Field(description='Proposed full pane content to diff against current')], context: Annotated[int, Field(description='Lines of context around each diff hunk')] = 2) -> str:
     """Show unified diff of current local pane vs proposed new_content (dry-run)."""
     try:
         if not WORKSPACE.exists(name):
@@ -430,15 +427,15 @@ async def diff_local(name: str, pane: str, new_content: str, context: int = 2) -
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def start(
-    name: str,
-    collab_key: str | None = None,
-    headed: bool | None = None,
-    engine: str | None = None,
-    force: bool = False,
-    width: int = 1500,
-    height: int = 900,
+    name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
+    collab_key: Annotated[str | None, Field(description='Collaboration edit key for generators you do not own')] = None,
+    headed: Annotated[bool | None, Field(description='Show the browser window instead of headless')] = None,
+    engine: Annotated[str | None, Field(description="Browser engine: 'firefox' (default) or 'chromium'")] = None,
+    force: Annotated[bool, Field(description='Force the operation even if state already exists')] = False,
+    width: Annotated[int, Field(description='Width in pixels')] = 1500,
+    height: Annotated[int, Field(description='Height in pixels')] = 900,
 ) -> str:
     """
     Start live Playwright session on the generator editor.
@@ -459,26 +456,26 @@ async def start(
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def status() -> str:
-    """Live session status (running, generator, Cloudflare probe, engine)."""
+    """Report live session state: whether the browser is running, which generator is open, and Cloudflare probe result. Read-only, safe to call anytime. Call start if nothing is running."""
     return json.dumps(await SESSION.status(), ensure_ascii=False, indent=2, default=str)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def stop() -> str:
     """Close the browser session."""
     return json.dumps(await SESSION.stop(), ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def navigate(url: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def navigate(url: Annotated[str, Field(description='Full URL to open or fetch')]) -> str:
     """Navigate the live page to any URL (recovery / Cloudflare clear)."""
     return json.dumps(await SESSION.navigate(url), ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def read_live(pane: str = "model") -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def read_live(pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model") -> str:
     """Read pane from live editor (falls back to workspace)."""
     data = await EDITOR.read_live_pane(pane)
     if data.get("ok") and isinstance(data.get("content"), str):
@@ -489,16 +486,16 @@ async def read_live(pane: str = "model") -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def write_live(pane: str, content: str) -> str:
-    """Write full pane content to live editor + workspace."""
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def write_live(pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], content: Annotated[str, Field(description='Full text content to write; use content_b64 instead for binary')]) -> str:
+    """Replace the entire content of a live editor pane and mirror it to the workspace, verified by exact read-back. Destructive: everything currently in the pane is overwritten. Prefer patch_live for small edits; call save_live afterwards to persist server-side."""
     return json.dumps(await EDITOR.write_live_pane(pane, content), ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def copy_lines(start_line: int, end_line: int | None = None,
-                     from_pane: str = "model", to_pane: str = "output",
-                     after_line: int | None = None) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def copy_lines(start_line: Annotated[int, Field(description='First line to copy, 1-indexed inclusive')], end_line: Annotated[int | None, Field(description='Last line to copy, 1-indexed inclusive; omit for one line')] = None,
+                     from_pane: Annotated[str, Field(description="Source pane: 'model' or 'output'")] = "model", to_pane: Annotated[str, Field(description="Destination pane: 'model' or 'output'")] = "output",
+                     after_line: Annotated[int | None, Field(description='Insert after this 1-indexed line; omit to append at end')] = None) -> str:
     """
     Copy exact lines (1-indexed, inclusive) from one live pane to another.
     after_line: insert after that line in to_pane; 0 = top, omitted = append.
@@ -534,35 +531,35 @@ async def copy_lines(start_line: int, end_line: int | None = None,
                        "to": f"{to_pane} after line {at}",
                        "preview": chunk[:300]}, ensure_ascii=False, indent=2)
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def init_src_draft() -> str:
     """Initialize live src/ working set (local draft if none). Required before src tools on generators you don't own. No server save."""
     return json.dumps(await EDITOR.init_src_draft(), ensure_ascii=False, indent=2)
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def list_src_live() -> str:
     """List src/ files in live editor session (window.srcState)."""
     return json.dumps(await EDITOR.list_src_live(), ensure_ascii=False, indent=2)
 
-@mcp.tool()
-async def read_src_live(path: str) -> str:
-    """Read a src/ file from live session, with sha256."""
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def read_src_live(path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')]) -> str:
+    """Read one src/ file from the live session, returning content plus sha256 for verification. Requires start. Use get_src instead for the saved version without a browser session."""
     data = await EDITOR.read_src_live(path)
     if isinstance(data.get("content"), str) and len(data["content"]) > 60_000:
         data["content"] = data["content"][:60_000] + "\n/* truncated */"
         data["truncated"] = True
     return json.dumps(data, ensure_ascii=False, indent=2)
 
-@mcp.tool()
-async def write_src_live(path: str, content: str | None = None,
-                         content_b64: str | None = None, save: bool = False) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def write_src_live(path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
+                         content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False) -> str:
     """Write src/ file in live session, verified by sha256 read-back. save=True does a real generator save (draft + app.saveGenerator) and verifies clean."""
     return json.dumps(await EDITOR.write_src_live(path, content, content_b64, save=save),
                       ensure_ascii=False, indent=2)
 
-@mcp.tool()
-async def delete_src_live(path: str, save: bool = False) -> str:
-    """Delete src/ file in live session, verified absent from list."""
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def delete_src_live(path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False) -> str:
+    """Delete a src/ file in the live session and verify it is gone from the file list. Destructive and not undoable; set save to also persist server-side. Use list_src_live first to confirm the exact path."""
     return json.dumps(await EDITOR.delete_src_live(path, save=save), ensure_ascii=False, indent=2)
 
 
@@ -573,10 +570,10 @@ def _safe_gen_path(name: str, path: str) -> Path:
         raise ValueError(f"path escapes workspace: {path}")
     return fp
 
-@mcp.tool()
-async def write_file_local(name: str, path: str, content: str | None = None,
-                           content_b64: str | None = None) -> str:
-    """Write any file under workspace/<name>/ (e.g. src/logo.png). Binary-safe via content_b64."""
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def write_file_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
+                           content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None) -> str:
+    """Write any file under workspace/<name>/, creating folders as needed; content_b64 for binary files like images. Local only, nothing is uploaded; use push_src or upload_perchance to publish. Overwrites existing files."""
     try:
         if (content is None) == (content_b64 is None):
             return _err("Give exactly one of content / content_b64")
@@ -589,8 +586,8 @@ async def write_file_local(name: str, path: str, content: str | None = None,
     except Exception as e:
         return _err(str(e))
 
-@mcp.tool()
-async def read_file_local(name: str, path: str, as_b64: bool = False) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def read_file_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], as_b64: Annotated[bool, Field(description='Return content base64-encoded (for binary files)')] = False) -> str:
     """Read any file under workspace/<name>/. Binary files return content_b64."""
     try:
         fp = _safe_gen_path(name, path)
@@ -614,9 +611,9 @@ async def read_file_local(name: str, path: str, as_b64: bool = False) -> str:
     except Exception as e:
         return _err(str(e))
 
-@mcp.tool()
-async def move_src(name: str, old_path: str, new_path: str,
-                   overwrite: bool = False) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def move_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], old_path: Annotated[str, Field(description='Current file path to rename/move from')], new_path: Annotated[str, Field(description='Destination file path to rename/move to')],
+                   overwrite: Annotated[bool, Field(description='Overwrite the destination if it already exists')] = False) -> str:
     """Rename/move a local src/ file (workspace/<name>/src/). Push with push_src after."""
     try:
         src = _safe_gen_path(name, f"src/{old_path}")
@@ -632,9 +629,9 @@ async def move_src(name: str, old_path: str, new_path: str,
     except Exception as e:
         return _err(str(e))
 
-@mcp.tool()
-async def move_src_live(old_path: str, new_path: str, save: bool = False,
-                        overwrite: bool = False) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def move_src_live(old_path: Annotated[str, Field(description='Current file path to rename/move from')], new_path: Annotated[str, Field(description='Destination file path to rename/move to')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False,
+                        overwrite: Annotated[bool, Field(description='Overwrite the destination if it already exists')] = False) -> str:
     """Rename/move a src/ file in the live session: read, write new (sha-verified), delete old."""
     if old_path == new_path:
         return _err("old_path and new_path are the same")
@@ -662,8 +659,8 @@ async def move_src_live(old_path: str, new_path: str, save: bool = False,
                        "size": data.get("size"), "deleted": deleted},
                       ensure_ascii=False, indent=2)
 
-@mcp.tool()
-async def push_src(name: str, dry_run: bool = True, delete: bool = False, save: bool = True) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def push_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True) -> str:
     """Sync local .perchance-workspace/<name>/src/ up to the generator.
 
     Diffs local files against the saved srcManifest (browser-free):
@@ -751,8 +748,8 @@ async def push_src(name: str, dry_run: bool = True, delete: bool = False, save: 
                save=save_res, manifest_after=after, verified=bool(verified))
 
 
-@mcp.tool()
-async def diff_src(name: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def diff_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """Diff local workspace src/ against saved srcManifest. No writes.
 
     Same plan push_src would apply: adds / changed / unchanged / deletes.
@@ -771,8 +768,8 @@ async def diff_src(name: str) -> str:
         "deletes": sorted((remote.get("files") or {}).keys()),
         "local_files": {}}, note="No local src/ dir; treated as empty.")
 
-@mcp.tool()
-async def push_all(name: str, dry_run: bool = True, delete: bool = False) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False) -> str:
     """Sync panes + src/ from workspace to generator in one reviewed plan.
 
     Panes: local main.pjs/index.html vs remote (sha256 + unified diff).
@@ -868,20 +865,20 @@ async def push_all(name: str, dry_run: bool = True, delete: bool = False) -> str
                verified_panes=verified_panes, verified_src=verified_src,
                verified=bool(verified_panes and verified_src))
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def save_live() -> str:
     """Save generator server-side (owned/collab only, profile must be logged in).
     Chooses a draft if needed, calls app.saveGenerator(), verifies saved+not dirty."""
     return json.dumps(await EDITOR.save_live(), ensure_ascii=False, indent=2)
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def patch_live(
-    pane: str,
-    old_string: str,
-    new_string: str,
-    replace_all: bool = False,
+    pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")],
+    old_string: Annotated[str, Field(description='Exact existing text to find; must match uniquely unless replace_all')],
+    new_string: Annotated[str, Field(description='Replacement text')],
+    replace_all: Annotated[bool, Field(description='Replace every occurrence instead of requiring a unique match')] = False,
 ) -> str:
-    """Patch live editor pane (workspace-backed for reliability)."""
+    """Patch exact text in a live editor pane, workspace-backed so the edit persists and is verified by read-back. old_string must match uniquely unless replace_all is true; fails without changing anything if not found. Prefer patch_local for offline edits, write_live to replace a whole pane."""
     return json.dumps(
         await EDITOR.apply_patch(pane, old_string, new_string, replace_all=replace_all),
         ensure_ascii=False,
@@ -889,8 +886,8 @@ async def patch_live(
     )
 
 
-@mcp.tool()
-async def refresh(mode: str = "hot") -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def refresh(mode: Annotated[str, Field(description="Refresh mode: 'hot' in-page update or 'reload' full page reload")] = "hot") -> str:
     """
     Refresh generator preview.
     mode=hot: in-page update hooks (preferred).
@@ -899,7 +896,7 @@ async def refresh(mode: str = "hot") -> str:
     return json.dumps(await EDITOR.refresh_preview(mode=mode), ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def console_errors() -> str:
     """Console + page errors since session start, plus editor syntax errors."""
     result = await EDITOR.console_errors()
@@ -912,8 +909,8 @@ async def console_errors() -> str:
         pass
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
-@mcp.tool()
-async def eval_js(js: str, frame: str = "page") -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def eval_js(js: Annotated[str, Field(description='JavaScript expression or statements to evaluate')], frame: Annotated[str, Field(description="Where to run: 'page' (editor) or 'preview' (generator iframe)")] = "page") -> str:
     """
     Evaluate JavaScript in the live page.
     frame: page | preview
@@ -922,34 +919,31 @@ async def eval_js(js: str, frame: str = "page") -> str:
     return json.dumps(await SESSION.evaluate(js, frame=frame), ensure_ascii=False, indent=2, default=str)
 
 
-@mcp.tool()
-async def click(selector: str, nth: int = 0) -> str:
-    """Click an element in the live editor page (CSS selector)."""
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def click(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], nth: Annotated[int, Field(description='Zero-based index when the selector matches multiple elements')] = 0) -> str:
+    """Click an element in the live editor page by CSS selector, nth picks among multiple matches. Requires a running session from start. Use snapshot first to discover selectors; use hover for hover-only menus."""
     return json.dumps(await SESSION.click(selector, nth=nth), ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def hover(selector: str, nth: int = 0) -> str:
-    """Hover an element in the live editor page (CSS selector)."""
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def hover(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], nth: Annotated[int, Field(description='Zero-based index when the selector matches multiple elements')] = 0) -> str:
+    """Hover the mouse over an element in the live editor page by CSS selector, nth picks among multiple matches. Requires a running session from start. Use before click when a menu or tooltip only appears on hover."""
     return json.dumps(await SESSION.hover(selector, nth=nth), ensure_ascii=False, indent=2)
 
-@mcp.tool()
-async def type_text(selector: str, text: str, clear: bool = True) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def type_text(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], text: Annotated[str, Field(description='Text to type, or text to wait for')], clear: Annotated[bool, Field(description='Clear the field before typing')] = True) -> str:
     """Type into an input/textarea in the live page."""
     return json.dumps(await SESSION.type_text(selector, text, clear=clear), ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def shot(what: str = "editor", path: str | None = None) -> str:
-    """
-    Screenshot the editor page or preview iframe.
-    what: editor | preview
-    """
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def shot(what: Annotated[str, Field(description="What to screenshot: 'editor' page or 'preview' iframe")] = "editor", path: Annotated[str | None, Field(description='File path, relative to the generator src/ or workspace folder')] = None) -> str:
+    """Screenshot the live editor page or the preview iframe and save it to a file, returning the path. Requires start. Use snapshot when you need element selectors instead of a picture."""
     return json.dumps(await SESSION.screenshot(path=path, what=what), ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def snapshot(frame: str = "page", limit: int = 120) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def snapshot(frame: Annotated[str, Field(description="Where to run: 'page' (editor) or 'preview' (generator iframe)")] = "page", limit: Annotated[int, Field(description='Maximum number of lines or items to return')] = 120) -> str:
     """
     List visible interactive elements (buttons, links, inputs) with
     selectors you can pass to click/type_text/press.
@@ -958,19 +952,19 @@ async def snapshot(frame: str = "page", limit: int = 120) -> str:
     return json.dumps(await SESSION.snapshot(frame=frame, limit=limit),
                       ensure_ascii=False, indent=2, default=str)
 
-@mcp.tool()
-async def press(key: str, selector: str | None = None) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def press(key: Annotated[str, Field(description='kv-plugin key inside the folder; for press, the key name (Enter, Tab, Escape)')], selector: Annotated[str | None, Field(description='CSS selector for the target element in the live page')] = None) -> str:
     """Press a key (Enter, Tab, Escape, ArrowDown, ...) optionally focusing selector first."""
     return json.dumps(await SESSION.press(key, selector=selector), ensure_ascii=False, indent=2)
 
-@mcp.tool()
-async def set_viewport(width: int, height: int) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def set_viewport(width: Annotated[int, Field(description='Width in pixels')], height: Annotated[int, Field(description='Height in pixels')]) -> str:
     """Resize the live page viewport, e.g. 390x844 for a phone layout check."""
     return json.dumps(await SESSION.set_viewport(width, height), ensure_ascii=False, indent=2)
 
-@mcp.tool()
-async def wait(selector: str | None = None, text: str | None = None,
-               ms: int = 0, timeout: int = 15_000) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def wait(selector: Annotated[str | None, Field(description='CSS selector for the target element in the live page')] = None, text: Annotated[str | None, Field(description='Text to type, or text to wait for')] = None,
+               ms: Annotated[int, Field(description='Milliseconds to wait')] = 0, timeout: Annotated[int, Field(description='Timeout in milliseconds before giving up')] = 15_000) -> str:
     """Wait for a selector to appear, for text in the page, or just ms milliseconds."""
     return json.dumps(await SESSION.wait(selector=selector, text=text, ms=ms, timeout=timeout),
                       ensure_ascii=False, indent=2)
@@ -1031,9 +1025,9 @@ def _truncate(obj: Any, limit: int = 2000) -> Any:
         return [_truncate(v, limit) for v in obj]
     return obj
 
-@mcp.tool()
-async def batch(steps_json: str, timeout_ms: int = 120_000,
-                step_delay_ms: int = 0) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def batch(steps_json: Annotated[str, Field(description='JSON array of UI action steps to run in order')], timeout_ms: Annotated[int, Field(description='Overall timeout for the whole chain, milliseconds')] = 120_000,
+                step_delay_ms: Annotated[int, Field(description='Delay between steps, milliseconds')] = 0) -> str:
     """
     Run a chain of UI actions in one call. Whole chain is validated
     before anything runs; a bad step anywhere means nothing executes.
@@ -1132,11 +1126,11 @@ async def batch(steps_json: str, timeout_ms: int = 120_000,
 
 
 
-@mcp.tool()
-async def generate_image(prompt: str, resolution: str = "512x512",
-                         negative_prompt: str = "", seed: int = -1,
-                         guidance_scale: float = 7.0,
-                         filename: str = "") -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def generate_image(prompt: Annotated[str, Field(description='Image generation prompt describing the picture')], resolution: Annotated[str, Field(description="Image size, e.g. '512x512' or '768x512'")] = "512x512",
+                         negative_prompt: Annotated[str, Field(description='Things to avoid in the generated image')] = "", seed: Annotated[int, Field(description='Random seed; -1 or omit for random')] = -1,
+                         guidance_scale: Annotated[float, Field(description='How strongly to follow the prompt, typically 1-20')] = 7.0,
+                         filename: Annotated[str, Field(description='Filename to save or upload as')] = "") -> str:
     """Generate an image via Perchance text-to-image-plugin, save PNG locally.
 
     Needs a live session on a generator importing the plugin, e.g.
@@ -1179,9 +1173,9 @@ async def generate_image(prompt: str, resolution: str = "512x512",
     return _ok(path=str(out), bytes=len(raw),
                sha256=hashlib.sha256(raw).hexdigest(), inputs=r.get("inputs"))
 
-@mcp.tool()
-async def generate_text(instruction: str, start_with: str = "",
-                        stop_sequences: list[str] | None = None) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def generate_text(instruction: Annotated[str, Field(description='Instruction/prompt for the AI text generation')], start_with: Annotated[str, Field(description='Text the generated output should start with')] = "",
+                        stop_sequences: Annotated[list[str] | None, Field(description='List of strings that stop generation when produced')] = None) -> str:
     """Generate text via Perchance ai-text-plugin in the live generator.
 
     Needs a live session on a generator importing the plugin, e.g.
@@ -1211,10 +1205,10 @@ async def generate_text(instruction: str, start_with: str = "",
         return _err("generate_text failed", detail=r.get("error") or res.get("error"))
     return _ok(text=r.get("generatedText") or r.get("textProp") or r.get("text"))
 
-@mcp.tool()
-async def upload_perchance(path: str | None = None, content: str | None = None,
-                           url: str | None = None,
-                           expires: str = "never", content_type: str = "") -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def upload_perchance(path: Annotated[str | None, Field(description='File path, relative to the generator src/ or workspace folder')] = None, content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
+                           url: Annotated[str | None, Field(description='Full URL to open or fetch')] = None,
+                           expires: Annotated[str, Field(description="How long the upload lasts before auto-deletion, e.g. '3mo'")] = "never", content_type: Annotated[str, Field(description='MIME type of the uploaded content')] = "") -> str:
     """
     Upload to Perchance file storage via upload-plugin in the live generator.
     Needs a live session on a generator importing:
@@ -1296,8 +1290,8 @@ async def upload_perchance(path: str | None = None, content: str | None = None,
         return json.dumps(out, ensure_ascii=False, indent=2)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
-@mcp.tool()
-async def delete_upload(deletion_url: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def delete_upload(deletion_url: Annotated[str, Field(description='Deletion URL returned when the file was uploaded')]) -> str:
     """Delete a Perchance upload via its deletion_url (within 3 days of upload)."""
     if "perchance" not in deletion_url and "uploads.dev" not in deletion_url:
         return _err("deletion_url does not look like a Perchance upload URL")
@@ -1320,9 +1314,9 @@ async def delete_upload(deletion_url: str) -> str:
     except Exception as e:
         return _err(str(e))
 
-@mcp.tool()
-async def super_fetch(url: str, method: str = "GET", body: str | None = None,
-                      headers_json: str | None = None) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def super_fetch(url: Annotated[str, Field(description='Full URL to open or fetch')], method: Annotated[str, Field(description='HTTP method: GET, POST, PUT, DELETE, etc.')] = "GET", body: Annotated[str | None, Field(description='Request body text for POST/PUT requests')] = None,
+                      headers_json: Annotated[str | None, Field(description='JSON object of extra HTTP headers')] = None) -> str:
     """
     Fetch any URL through super-fetch-plugin (CORS bypass proxy).
     Needs live session on a generator importing:
@@ -1377,14 +1371,14 @@ async def _kv_call(folder: str, expr: str) -> str:
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
-@mcp.tool()
-async def kv_get(folder: str, key: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def kv_get(folder: Annotated[str, Field(description='kv-plugin folder name')], key: Annotated[str, Field(description='kv-plugin key inside the folder; for press, the key name (Enter, Tab, Escape)')]) -> str:
     """kv-plugin: get a value from a folder in the live generator's IndexedDB."""
     return await _kv_call(folder, f"folder.get({json.dumps(key)})")
 
-@mcp.tool()
-async def kv_set(folder: str, key: str, value_json: str) -> str:
-    """kv-plugin: set a JSON value (string/number/object/array) under folder/key."""
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def kv_set(folder: Annotated[str, Field(description='kv-plugin folder name')], key: Annotated[str, Field(description='kv-plugin key inside the folder; for press, the key name (Enter, Tab, Escape)')], value_json: Annotated[str, Field(description='JSON-encoded value to store (string, number, object, or array)')]) -> str:
+    """Store a JSON value under folder/key via kv-plugin in the live generator, overwriting any existing value. Requires start on a generator that imports kv-plugin. Read back with kv_get; list keys with kv_keys."""
     try:
         value = json.loads(value_json)
     except Exception as e:
@@ -1392,19 +1386,19 @@ async def kv_set(folder: str, key: str, value_json: str) -> str:
     return await _kv_call(folder,
         f"folder.set({json.dumps(key)}, {json.dumps(value)}).then(() => ({json.dumps(value)}))")
 
-@mcp.tool()
-async def kv_delete(folder: str, key: str) -> str:
-    """kv-plugin: delete folder/key."""
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def kv_delete(folder: Annotated[str, Field(description='kv-plugin folder name')], key: Annotated[str, Field(description='kv-plugin key inside the folder; for press, the key name (Enter, Tab, Escape)')]) -> str:
+    """Delete folder/key via kv-plugin in the live generator. Destructive and not undoable. Check kv_keys first if unsure what exists."""
     return await _kv_call(folder,
         f"folder.delete({json.dumps(key)}).then(() => 'deleted')")
 
-@mcp.tool()
-async def kv_keys(folder: str) -> str:
-    """kv-plugin: list all keys in a folder."""
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def kv_keys(folder: Annotated[str, Field(description='kv-plugin folder name')]) -> str:
+    """List all keys stored in a kv-plugin folder in the live generator. Read-only. Use kv_get to read a value, kv_set to write one."""
     return await _kv_call(folder, "folder.keys()")
 
-@mcp.tool()
-async def editable_set(name: str, text: str, edit_key: str | None = None) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def editable_set(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], text: Annotated[str, Field(description='Text to type, or text to wait for')], edit_key: Annotated[str | None, Field(description='Edit key returned on first creation; required to replace later')] = None) -> str:
     """
     upload-plugin editable: create/replace text at a stable name.
     First call creates it and returns an edit_key: SAVE IT, later calls
@@ -1427,8 +1421,8 @@ async def editable_set(name: str, text: str, edit_key: str | None = None) -> str
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
-@mcp.tool()
-async def editable_get(name: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def editable_get(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """upload-plugin editable: read current text at a stable name."""
     if not SESSION.running:
         return _err("No live session. Call start first.")
@@ -1448,8 +1442,8 @@ async def editable_get(name: str) -> str:
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
 
-@mcp.tool()
-async def dynamic_import(name: str, list_name: str = "output", count: int = 1) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def dynamic_import(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], list_name: Annotated[str, Field(description='Name of a list defined in main.pjs')] = "output", count: Annotated[int, Field(description='How many items to draw from the imported list')] = 1) -> str:
     """
     dynamic-import-plugin: load another generator at runtime and evaluate
     one of its lists (default "output"), count times. Needs live session,
@@ -1480,8 +1474,8 @@ async def dynamic_import(name: str, list_name: str = "output", count: int = 1) -
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
-@mcp.tool()
-async def generator_stats(name: str) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def generator_stats(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """
     generator-stats-plugin: view count + last edit time for any generator.
     Needs live session, generator importing:
@@ -1511,8 +1505,8 @@ async def generator_stats(name: str) -> str:
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
-@mcp.tool()
-async def comments_embed(channel: str = "", width: int = 300, height: int = 250) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def comments_embed(channel: Annotated[str, Field(description='Comments channel name')] = "", width: Annotated[int, Field(description='Width in pixels')] = 300, height: Annotated[int, Field(description='Height in pixels')] = 250) -> str:
     """
     comments-plugin: get the embed HTML for a comments section on the live
     generator (paste into HTML pane). Optional channel = separate thread.
@@ -1537,7 +1531,7 @@ async def comments_embed(channel: str = "", width: int = 300, height: int = 250)
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def help_tools() -> str:
     """Operating guide for perch — the Perchance MCP server."""
     guide = {
@@ -1562,12 +1556,12 @@ async def help_tools() -> str:
     return json.dumps(guide, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def upload_public(
-    path: str | None = None,
-    content: str | None = None,
-    filename: str | None = None,
-    expiry: str = "24h",
+    path: Annotated[str | None, Field(description='File path, relative to the generator src/ or workspace folder')] = None,
+    content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
+    filename: Annotated[str | None, Field(description='Filename to save or upload as')] = None,
+    expiry: Annotated[str, Field(description='How long the public URL lasts before auto-expiry')] = "24h",
 ) -> str:
     """Upload a file or text to a public URL that auto-expires (Litterbox).
 
@@ -1588,8 +1582,8 @@ async def upload_public(
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def server_set_code(code: str, save: bool = True) -> str:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def server_set_code(code: Annotated[str, Field(description='Server-side JavaScript code for the server-plugin block')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True) -> str:
     """
     server-plugin: set the generator's server code (the
     <script type="text/x-server-plugin"> block in the HTML pane), adding the
@@ -1657,8 +1651,8 @@ def _server_socket_js(body: str) -> str:
         return out;
     }}"""
 
-@mcp.tool()
-async def server_rpc(method: str, data: str = "") -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def server_rpc(method: Annotated[str, Field(description='HTTP method: GET, POST, PUT, DELETE, etc.')], data: Annotated[str, Field(description='Payload to send; JSON text is parsed before sending')] = "") -> str:
     """
     server-plugin: open a server socket in the preview, call
     socket.rpc.<method>(data), return the result. Server side:
@@ -1674,8 +1668,8 @@ async def server_rpc(method: str, data: str = "") -> str:
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
-@mcp.tool()
-async def server_message(data: str, wait_ms: int = 1500) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def server_message(data: Annotated[str, Field(description='Payload to send; JSON text is parsed before sending')], wait_ms: Annotated[int, Field(description='Milliseconds to wait for a reply message')] = 1500) -> str:
     """
     server-plugin: open a server socket in the preview, send a plain
     message (server self.onmessage receives {type:'message', conn, data}),
