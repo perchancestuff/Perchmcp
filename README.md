@@ -192,7 +192,7 @@ Both are gitignored. Never commit `.perchance-browser/`. It holds your Perchance
 
 ## Credits
 
-Nightomaru's Node MCP proved the category. perch is the Python-native, DSL-aware, workspace-durable take on the full loop: read, reason, edit, test, save.
+This project took its idea from [Nightomaru/perchance-editor-mcp](https://github.com/Nightomaru/perchance-editor-mcp), the Node MCP that proved the category. perch is the Python-native, DSL-aware, workspace-durable take on the full loop: read, reason, edit, test, save.
 
 ## Attribution
 
