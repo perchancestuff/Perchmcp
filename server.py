@@ -1371,6 +1371,96 @@ async def editable_get(name: str) -> str:
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
+
+@mcp.tool()
+async def dynamic_import(name: str, list_name: str = "output", count: int = 1) -> str:
+    """
+    dynamic-import-plugin: load another generator at runtime and evaluate
+    one of its lists (default "output"), count times. Needs live session,
+    generator importing: dynamicImport = {import:dynamic-import-plugin}
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    count = max(1, min(count, 50))
+    js = f"""async () => {{
+        const fn = (typeof root !== 'undefined') ? root.dynamicImport : undefined;
+        if (typeof fn !== 'function')
+            return {{ok:false, error:'root.dynamicImport missing: add '
+                + 'dynamicImport = {{import:dynamic-import-plugin}} to lists pane, save, refresh'}};
+        const g = await fn({json.dumps(name)});
+        let node = g[{json.dumps(list_name)}];
+        if (node === undefined && {json.dumps(list_name)} === 'output') node = g;
+        if (node === undefined)
+            return {{ok:false, error:'no list ' + {json.dumps(list_name)},
+                    lists_total: Object.keys(g).length,
+                    lists: Object.keys(g).slice(0, 20)}};
+        const results = [];
+        for (let i = 0; i < {count}; i++) results.push(String(node));
+        return {{ok:true, generator:{json.dumps(name)},
+                list:{json.dumps(list_name)}, results}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
+async def generator_stats(name: str) -> str:
+    """
+    generator-stats-plugin: view count + last edit time for any generator.
+    Needs live session, generator importing:
+    generatorStats = {import:generator-stats-plugin}
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    js = f"""async () => {{
+        const fn = (typeof root !== 'undefined') ? root.generatorStats : undefined;
+        if (typeof fn !== 'function')
+            return {{ok:false, error:'root.generatorStats missing: add '
+                + 'generatorStats = {{import:generator-stats-plugin}} to lists pane, save, refresh'}};
+        const out = {{ok:true, generator:{json.dumps(name)}}};
+        for (const kind of ['views', 'lastEditTime']) {{
+            const holder = document.createElement('div');
+            holder.innerHTML = String(fn({json.dumps(name)}, kind));
+            document.body.appendChild(holder);
+            for (let i = 0; i < 50 && !holder.textContent.trim(); i++)
+                await new Promise(r => setTimeout(r, 100));
+            out[kind] = holder.textContent.trim() || null;
+            holder.remove();
+        }}
+        return out;
+    }}"""
+    result = await SESSION.evaluate(js, frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
+async def comments_embed(channel: str = "", width: int = 300, height: int = 250) -> str:
+    """
+    comments-plugin: get the embed HTML for a comments section on the live
+    generator (paste into HTML pane). Optional channel = separate thread.
+    Needs live session, generator importing:
+    commentsPlugin = {import:comments-plugin}
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    opts = {"width": width, "height": height}
+    if channel:
+        opts["channel"] = channel
+    js = f"""async () => {{
+        const fn = (typeof root !== 'undefined') ? root.commentsPlugin : undefined;
+        if (typeof fn !== 'function')
+            return {{ok:false, error:'root.commentsPlugin missing: add '
+                + 'commentsPlugin = {{import:comments-plugin}} to lists pane, save, refresh'}};
+        return {{ok:true, channel:{json.dumps(channel)},
+                html: String(fn({json.dumps(opts)}))}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
 @mcp.tool()
 async def help_tools() -> str:
     """Operating guide for perch — the Perchance MCP server."""
@@ -1429,7 +1519,7 @@ TOOL_GROUPS = [
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live"),
     ("UI automation", "eval_js click type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
-    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get"),
+    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import generator_stats comments_embed"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
 ]
 
