@@ -43,7 +43,7 @@ Point your MCP client at the **venv Python** (sample in [`examples/claude_deskto
 
 Windows: `C:\\path\\to\\Perchmcp\\.venv\\Scripts\\python.exe`. Workspace dirs are cwd-relative, so set the client cwd to the repo root if it supports that, and pulls land in one place.
 
-Running `server.py` directly in a terminal just sits there waiting for an MCP client. That's normal, it hasn't hung. `Ctrl+C` to stop.
+Running `server.py` directly in a terminal just sits there waiting for an MCP client. That's normal, it hasn't hung. `Ctrl+C` to stop. It prints a tool summary first; `python server.py --tools` prints just that and exits.
 
 ### First things to ask your agent
 

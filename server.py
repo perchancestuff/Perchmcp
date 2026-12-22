@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,7 @@ from core.workspace import Workspace
 
 mcp = FastMCP(
     "perch",
+    log_level="WARNING" if sys.stderr.isatty() else "INFO",
     instructions=(
         "MCP server for reading, analyzing, and live-editing Perchance.org generators. "
         "Prefer pull + local workspace for reads. Use start only when you need live UI, "
@@ -914,8 +916,46 @@ async def upload_public(
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
+TOOL_GROUPS = [
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list"),
+    ("Edit locally", "edit_list patch_local write_local diff_local diff_src"),
+    ("Live session", "start status stop navigate read_live write_live patch_live refresh console_errors"),
+    ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live push_src push_all save_live"),
+    ("UI automation", "eval_js click type_text shot batch"),
+    ("Perchance AI", "generate_image generate_text"),
+    ("Sharing & meta", "upload_public help_tools"),
+]
+
+def _pretty_tools() -> None:
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+
+    console = Console(stderr=True)
+    total = sum(len(names.split()) for _, names in TOOL_GROUPS)
+    console.print(Panel.fit(
+        f"[bold]perch[/bold]  MCP server for Perchance.org generators\n"
+        f"{total} tools  |  pull, edit on disk, push live, save, generate",
+        border_style="green"))
+    if console.width < 72:
+        for group, names in TOOL_GROUPS:
+            console.print(f"[bold cyan]{group}[/bold cyan]")
+            console.print("  " + names.replace(" ", "  "), style="dim")
+    else:
+        table = Table(show_header=False, border_style="dim", pad_edge=False)
+        for group, names in TOOL_GROUPS:
+            table.add_row(f"[bold cyan]{group}[/bold cyan]", names.replace(" ", "  "))
+        console.print(table)
+
 def main() -> None:
+    if "--tools" in sys.argv:
+        _pretty_tools()
+        return
+    if sys.stderr.isatty():
+        _pretty_tools()
+        print("Waiting for an MCP client on stdio... Ctrl+C to stop.", file=sys.stderr)
     mcp.run()
+
 
 
 if __name__ == "__main__":
