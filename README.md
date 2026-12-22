@@ -135,6 +135,7 @@ Handlers are synchronous and events are objects (`{type, conn, data}`). Also ava
 
 - **Engine:** Firefox by default (best Cloudflare profile on Perchance subdomains), with a recovery ladder and engine failover if it's blocked. `start {headed: true}` if headless gets challenged.
 - **Panes:** `model` = `main.pjs` (lists DSL, **not** JavaScript), `output` = `index.html`.
+- **Editor DOM:** pane read/write tries CodeMirror 6 (`.cm-content`), then CodeMirror 5, textarea, and contenteditable fallbacks. Writes are read back and verified exact; if Perchance changes the editor DOM, writes fail loud with `verified: false` instead of silently corrupting a pane.
 - **Collab:** pass `collab_key` to `start` only. Keys are credentials. Never commit or log them.
 - **Termux (Android):** stock Firefox can't drive Playwright and headless Firefox hangs; Chromium works. perch auto-detects Termux and fails over Firefox to system Chromium:
 

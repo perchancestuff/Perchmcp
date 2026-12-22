@@ -1,0 +1,28 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mcp: ["mcp==1.30.0", "mcp>=2,<3"]
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install deps (no browser download; live tests are local)
+        run: |
+          pip install "${{ matrix.mcp }}" httpx playwright pydantic rich anyio
+      - name: Compile
+        run: python -m compileall -q server.py core scripts tests
+      - name: SKILL.md tool reference is current
+        run: |
+          python scripts/gen_skill_tools.py
+          git diff --exit-code SKILL.md
+      - name: Smoke test (list tools + workspace_status)
+        run: python tests/test_smoke.py
+      - name: Tool banner
+        run: python server.py --tools
