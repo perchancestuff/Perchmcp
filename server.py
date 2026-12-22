@@ -39,6 +39,7 @@ except ModuleNotFoundError:
 from core.api import PerchanceAPI
 from core.browser import BrowserSession
 from core.dsl import PerchanceDSL
+from core.gate_audit import audit as _gate_audit
 from core.editor import LiveEditor
 from core.upload import upload_public as _upload_public
 from core.workspace import Workspace
@@ -63,7 +64,7 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list diff_local read_file_local diff_src generator_stats help_tools history".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate grep_source find_list diff_local read_file_local diff_src generator_stats help_tools history".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
@@ -296,6 +297,26 @@ async def analyze_lists(name: Annotated[str, Field(description='Generator name, 
     except Exception as e:
         return _err(str(e))
 
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def audit_age_gate(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
+    """Audit a generator's 18+ age gate: runs first, explicit confirm, stored attestation, leave path, fail-closed, tamper re-check, expiry, clean $meta, content not embedded in source. Follows gate-named imports and audits their source too. Read-only, auto-pulls if missing. A client-side gate is a self-declaration barrier, not age verification; use analyze_lists for list structure instead."""
+    try:
+        if not WORKSPACE.exists(name):
+            await API.pull(name, WORKSPACE.root)
+        model = WORKSPACE.read_model(name)
+        html = WORKSPACE.read_output(name)
+        imported = {}
+        for imp in __import__('re').findall(r"\{import:([\w-]+)\}", model):
+            if 'gate' in imp.lower():
+                if not WORKSPACE.exists(imp):
+                    await API.pull(imp, WORKSPACE.root)
+                imported[imp] = WORKSPACE.read_model(imp) + "\n" + WORKSPACE.read_output(imp)
+        data = _gate_audit(model, html, imported)
+        data["name"] = name
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def grep_source(
@@ -1779,7 +1800,7 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list history"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate grep_source find_list history"),
     ("Edit locally", "edit_list patch_local write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),

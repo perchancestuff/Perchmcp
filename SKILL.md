@@ -5,7 +5,7 @@ Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync
 ## When to use
 
 - Any generator source work: **pull** first, then local tools
-- Structure and quality: **outline**, **analyze_lists**, **find_list**, **grep_source**
+- Structure and quality: **outline**, **analyze_lists**, **audit_age_gate**, **find_list**, **grep_source**
 - Edits: **edit_list** (semantic) or **patch_local** (exact)
 - Ship it: **push_all** (panes + src/, dry-run first), **diff_src** to preview src sync
 - AI content: **generate_text**, **generate_image** via the generator's own plugins
@@ -26,7 +26,7 @@ Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync
 
 ```
 pull {name}                                   # panes + src/ to .perchance-workspace/<name>/
-outline / analyze_lists / grep_source / find_list
+outline / analyze_lists / audit_age_gate / grep_source / find_list
 edit_list or patch_local                      # edit on disk, not in chat
 diff_local                                    # review before anything goes live
 start {name, collab_key?, headed?}
