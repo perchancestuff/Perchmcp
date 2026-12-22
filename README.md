@@ -47,6 +47,30 @@ Windows: `C:\\path\\to\\Perchmcp\\.venv\\Scripts\\python.exe`. Workspace dirs ar
 
 Running `server.py` directly in a terminal just sits there waiting for an MCP client. That's normal, it hasn't hung. `Ctrl+C` to stop. It prints a tool summary first; `python server.py --tools` prints just that and exits.
 
+### Registering with other clients
+
+Use absolute paths to the venv Python and `server.py` everywhere; bare
+`python` shims fail in clients that spawn MCP commands without a shell.
+One server instance serves any number of generators: name and collab key
+are per-call arguments. Give the client a generous per-call timeout if
+it lets you; a full Cloudflare recovery ladder can outlast short ceilings.
+
+**Claude Code:** `claude mcp add perch -- /absolute/path/to/Perchmcp/.venv/bin/python /absolute/path/to/Perchmcp/server.py`
+
+**Cursor** (`.cursor/mcp.json`) uses the same `mcpServers` JSON as Claude
+Desktop above. **VS Code** uses the same shape under a `servers` key in
+`.vscode/mcp.json`.
+
+**Hermes:** `hermes mcp add perch --command "/absolute/path/to/Perchmcp/.venv/bin/python" --connect-timeout 120 --args "/absolute/path/to/Perchmcp/server.py"`,
+then start a new session or `/reload-mcp` and confirm with `hermes mcp test perch`.
+
+### Verify the install
+
+Run `.venv/bin/python server.py --tools`: it prints the tool summary
+(66 tools) and exits. From your MCP client, call `workspace_status`; it
+answers immediately, no browser session needed. Works with `mcp` SDK
+v1 and v2 clients, no protocol configuration needed.
+
 ### First things to ask your agent
 
 ```
@@ -63,7 +87,7 @@ Add image generation to my generator and generate a zebra on an island.
 | Edit locally | `edit_list` `patch_local` `write_local` `write_file_local` `read_file_local` `move_src` `diff_local` `diff_src` | No |
 | Live session | `start` `status` `stop` `navigate` `read_live` `write_live` `patch_live` `copy_lines` `refresh` `console_errors` | Yes |
 | Sync & save | `init_src_draft` `list_src_live` `read_src_live` `write_src_live` `delete_src_live` `move_src_live` `push_src` `push_all` `save_live` | Yes |
-| UI automation | `eval_js` `click` `type_text` `press` `snapshot` `wait` `set_viewport` `shot` `batch` | Yes |
+| UI automation | `eval_js` `click` `hover` `type_text` `press` `snapshot` `wait` `set_viewport` `shot` `batch` | Yes |
 | Perchance AI | `generate_image` `generate_text` | Yes |
 | Plugins | `super_fetch` `kv_get` `kv_set` `kv_delete` `kv_keys` `editable_set` `editable_get` `dynamic_import` `generator_stats` `comments_embed` `server_set_code` `server_rpc` `server_message` | Yes |
 | Sharing & meta | `upload_public` `upload_perchance` `delete_upload` `help_tools` | No |
