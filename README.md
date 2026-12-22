@@ -163,6 +163,16 @@ Handlers are synchronous and events are objects (`{type, conn, data}`). Also ava
 
 `save_live` (and `save: true` on src writes) does a real server save via `app.saveGenerator()`, verified `saved` + not dirty. It needs the persistent browser profile logged into an account that owns or collab-edits the generator: log in once via the login modal in a live session and the profile keeps it. Draft-only writes (`save: false`, the default) persist nothing server-side.
 
+## Built with perch
+
+**[Perch Reader](https://perchance.org/perch-reader)** — a fork of an
+existing in-browser TTS reader (Kokoro, Pocket, Piper, voice cloning,
+audiobooks), made entirely through perch from Termux: `pull` it, inspect
+it on disk, patch in a Media Session lock-screen player, sleep timer with
+fade-out, a pronunciation dictionary, and a speed control, then `push_all`
+live with remote verification. The fork also caught a real perch bug
+(`push_all` missing an `import asyncio`), fixed in 1.0.9.
+
 ## Live mode notes
 
 - **Engine:** Firefox by default (best Cloudflare profile on Perchance subdomains), with a recovery ladder and engine failover if it's blocked. `start {headed: true}` if headless gets challenged.
