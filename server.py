@@ -67,19 +67,71 @@ def _err(msg: str, **kwargs: Any) -> str:
 
 
 @mcp.tool()
-async def pull(name: str, write_files: bool = True, include_src: bool = True) -> str:
+async def pull(name: str, write_files: bool = True, include_src: bool = True,
+               force: bool = False) -> str:
     """
     Browser-free: fetch generator source (main.pjs + index.html) into local workspace.
-    Prefer this for reading/grepping. No Cloudflare, ~1s.
+    Conflict check: if local files were edited since the last pull (baseline
+    manifest) and differ from remote, refuse and report instead of clobbering.
+    force=True overwrites anyway.
     """
     t0 = time.perf_counter()
     try:
+        gen = WORKSPACE.root / name
+        baseline_path = gen / ".perch-baseline.json"
+        if write_files and not force and gen.is_dir():
+            baseline = {}
+            if baseline_path.is_file():
+                try: baseline = json.loads(baseline_path.read_text()).get("files", {})
+                except Exception: baseline = {}
+            remote = await API.fetch_generator(name)
+            remote_hashes = {
+                "main.pjs": hashlib.sha256((remote.get("modelText") or "").encode()).hexdigest(),
+                "index.html": hashlib.sha256((remote.get("outputTemplate") or "").encode()).hexdigest(),
+            }
+            conflicts = []
+            for rel, rhash in remote_hashes.items():
+                f = gen / rel
+                if not f.is_file(): continue
+                lhash = hashlib.sha256(f.read_bytes()).hexdigest()
+                if lhash != rhash and baseline.get(rel) != lhash:
+                    conflicts.append({"file": rel, "local_sha256": lhash[:16],
+                                      "remote_sha256": rhash[:16],
+                                      "baseline": "edited since last pull" if rel in baseline
+                                                  else "no baseline (pre-check workspace)"})
+            src_dir = gen / "src"
+            if include_src and src_dir.is_dir():
+                for f in sorted(src_dir.rglob("*")):
+                    if not f.is_file(): continue
+                    rel = f.relative_to(gen).as_posix()
+                    lhash = hashlib.sha256(f.read_bytes()).hexdigest()
+                    if rel in baseline and baseline[rel] != lhash:
+                        conflicts.append({"file": rel, "local_sha256": lhash[:16],
+                                          "baseline": "edited since last pull, pull may overwrite"})
+            if conflicts:
+                return json.dumps({"ok": False, "conflict": True, "name": name,
+                    "conflicts": conflicts,
+                    "hint": "diff_local to inspect, push_all/save to keep local, "
+                            "or pull(force=True) to overwrite"},
+                    ensure_ascii=False, indent=2)
         result = await API.pull(name, WORKSPACE.root, write_files=write_files, include_src=include_src)
+        if write_files and result.get("ok"):
+            files = {}
+            for rel in ("main.pjs", "index.html"):
+                f = gen / rel
+                if f.is_file(): files[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
+            src_dir = gen / "src"
+            if src_dir.is_dir():
+                for f in sorted(src_dir.rglob("*")):
+                    if f.is_file():
+                        files[f.relative_to(gen).as_posix()] = \
+                            hashlib.sha256(f.read_bytes()).hexdigest()
+            baseline_path.write_text(json.dumps({"files": files}, indent=2))
+            result["baseline_files"] = len(files)
         result["ms"] = int((time.perf_counter() - t0) * 1000)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
         return _err(str(e), name=name)
-
 
 @mcp.tool()
 async def fetch_generator(name: str) -> str:
@@ -325,10 +377,26 @@ async def patch_local(
 
 
 @mcp.tool()
-async def write_local(name: str, pane: str, content: str) -> str:
-    """Replace entire local pane content (main.pjs or index.html)."""
+async def write_local(name: str, pane: str, content: str | None = None,
+                      content_b64: str | None = None) -> str:
+    """Replace entire local pane content. content_b64 for binary-safe writes."""
     try:
-        result = WORKSPACE.write_pane(name, pane, content)
+        if (content is None) == (content_b64 is None):
+            return _err("Give exactly one of content / content_b64")
+        if content_b64 is not None:
+            raw = base64.b64decode(content_b64, validate=True)
+            pane_l = pane.lower()
+            if pane_l in ("model", "main", "main.pjs", "lists"):
+                fp = WORKSPACE.model_path(name)
+            elif pane_l in ("output", "html", "index", "index.html"):
+                fp = WORKSPACE.output_path(name)
+            else:
+                return _err(f"Unknown pane '{pane}'. Use 'model' or 'output'.")
+            fp.write_bytes(raw)
+            result = {"ok": True, "name": name, "pane": pane, "bytes": len(raw),
+                      "sha256": hashlib.sha256(raw).hexdigest(), "binary": True}
+        else:
+            result = WORKSPACE.write_pane(name, pane, content)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
         return _err(str(e))
@@ -487,6 +555,102 @@ async def delete_src_live(path: str, save: bool = False) -> str:
     """Delete src/ file in live session, verified absent from list."""
     return json.dumps(await EDITOR.delete_src_live(path, save=save), ensure_ascii=False, indent=2)
 
+
+def _safe_gen_path(name: str, path: str) -> Path:
+    gen = (WORKSPACE.root / name).resolve()
+    fp = (gen / path).resolve()
+    if gen not in fp.parents and fp != gen:
+        raise ValueError(f"path escapes workspace: {path}")
+    return fp
+
+@mcp.tool()
+async def write_file_local(name: str, path: str, content: str | None = None,
+                           content_b64: str | None = None) -> str:
+    """Write any file under workspace/<name>/ (e.g. src/logo.png). Binary-safe via content_b64."""
+    try:
+        if (content is None) == (content_b64 is None):
+            return _err("Give exactly one of content / content_b64")
+        raw = content.encode() if content is not None else base64.b64decode(content_b64, validate=True)
+        fp = _safe_gen_path(name, path)
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(raw)
+        return _ok(name=name, path=path, bytes=len(raw),
+                   sha256=hashlib.sha256(raw).hexdigest())
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool()
+async def read_file_local(name: str, path: str, as_b64: bool = False) -> str:
+    """Read any file under workspace/<name>/. Binary files return content_b64."""
+    try:
+        fp = _safe_gen_path(name, path)
+        if not fp.is_file():
+            return _err(f"no such file: {path}")
+        raw = fp.read_bytes()
+        out = {"ok": True, "name": name, "path": path, "bytes": len(raw),
+               "sha256": hashlib.sha256(raw).hexdigest()}
+        if as_b64:
+            out["content_b64"] = base64.b64encode(raw).decode()
+        else:
+            try:
+                text = raw.decode("utf-8")
+                out["content"] = text[:60_000]
+                out["truncated"] = len(text) > 60_000
+                out["binary"] = False
+            except UnicodeDecodeError:
+                out["content_b64"] = base64.b64encode(raw).decode()
+                out["binary"] = True
+        return json.dumps(out, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool()
+async def move_src(name: str, old_path: str, new_path: str,
+                   overwrite: bool = False) -> str:
+    """Rename/move a local src/ file (workspace/<name>/src/). Push with push_src after."""
+    try:
+        src = _safe_gen_path(name, f"src/{old_path}")
+        dst = _safe_gen_path(name, f"src/{new_path}")
+        if not src.is_file():
+            return _err(f"no such src file: {old_path}")
+        if dst.exists() and not overwrite:
+            return _err(f"destination exists: {new_path} (overwrite=True to replace)")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        src.replace(dst)
+        return _ok(name=name, **{"from": old_path, "to": new_path, "sha256": sha})
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool()
+async def move_src_live(old_path: str, new_path: str, save: bool = False,
+                        overwrite: bool = False) -> str:
+    """Rename/move a src/ file in the live session: read, write new (sha-verified), delete old."""
+    if old_path == new_path:
+        return _err("old_path and new_path are the same")
+    listing = await EDITOR.list_src_live()
+    files = listing.get("files") or {}
+    if old_path not in files:
+        return _err(f"no such src file in live session: {old_path}")
+    if new_path in files and not overwrite:
+        return _err(f"destination exists: {new_path} (overwrite=True to replace)")
+    data = await EDITOR.read_src_live(old_path)
+    if not data.get("ok"):
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    written = await EDITOR.write_src_live(
+        new_path, data.get("content"), data.get("content_b64"), save=False)
+    if not written.get("ok"):
+        return json.dumps({"ok": False, "stage": "write", "detail": written},
+                          ensure_ascii=False, indent=2)
+    check = await EDITOR.read_src_live(new_path)
+    if check.get("sha256") != data.get("sha256"):
+        return _err("sha256 mismatch after write, old file kept",
+                    expected=data.get("sha256"), actual=check.get("sha256"))
+    deleted = await EDITOR.delete_src_live(old_path, save=save)
+    return json.dumps({"ok": bool(deleted.get("ok")), "from": old_path,
+                       "to": new_path, "sha256": data.get("sha256"),
+                       "size": data.get("size"), "deleted": deleted},
+                      ensure_ascii=False, indent=2)
 
 @mcp.tool()
 async def push_src(name: str, dry_run: bool = True, delete: bool = False, save: bool = True) -> str:
@@ -1133,9 +1297,9 @@ async def upload_public(
 
 TOOL_GROUPS = [
     ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list"),
-    ("Edit locally", "edit_list patch_local write_local diff_local diff_src"),
+    ("Edit locally", "edit_list patch_local write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
-    ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live push_src push_all save_live"),
+    ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live"),
     ("UI automation", "eval_js click type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
