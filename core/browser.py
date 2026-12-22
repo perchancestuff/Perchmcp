@@ -436,6 +436,16 @@ class BrowserSession:
         except Exception as e:
             return {"ok": False, "error": str(e), "selector": selector}
 
+    async def hover(self, selector: str, *, nth: int = 0, timeout: int = 10_000) -> dict[str, Any]:
+        if not self.running:
+            return {"ok": False, "error": "No active session"}
+        assert self._page
+        try:
+            await self._page.locator(selector).nth(nth).hover(timeout=timeout)
+            return {"ok": True, "selector": selector, "nth": nth}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "selector": selector}
+
     async def type_text(
         self,
         selector: str,

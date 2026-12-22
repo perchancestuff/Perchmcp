@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import json
 import sys
 import time
@@ -928,6 +929,11 @@ async def click(selector: str, nth: int = 0) -> str:
 
 
 @mcp.tool()
+async def hover(selector: str, nth: int = 0) -> str:
+    """Hover an element in the live editor page (CSS selector)."""
+    return json.dumps(await SESSION.hover(selector, nth=nth), ensure_ascii=False, indent=2)
+
+@mcp.tool()
 async def type_text(selector: str, text: str, clear: bool = True) -> str:
     """Type into an input/textarea in the live page."""
     return json.dumps(await SESSION.type_text(selector, text, clear=clear), ensure_ascii=False, indent=2)
@@ -981,6 +987,11 @@ BATCH_ACTIONS = {
     "shot":     ({}, {"what": str}),
     "refresh":  ({}, {"mode": str}),
     "status":   ({}, {}),
+    "hover":    ({"selector": str}, {"nth": int}),
+    "errors":   ({}, {}),
+    "console":  ({}, {}),
+    "read":     ({}, {"pane": str, "offset": int, "limit": int}),
+    "grep":     ({"pattern": str}, {"pane": str, "ignore_case": bool, "max_matches": int}),
 }
 
 def _validate_batch(steps: Any) -> list[str]:
@@ -1026,8 +1037,9 @@ async def batch(steps_json: str, timeout_ms: int = 120_000,
     """
     Run a chain of UI actions in one call. Whole chain is validated
     before anything runs; a bad step anywhere means nothing executes.
-    Actions: click, type, eval, wait_ms, wait, press, snapshot,
-    viewport, shot, refresh, status. Per-step continue_on_error: true
+    Actions: click, hover, type, eval, wait_ms, wait, press, snapshot,
+    viewport, shot, refresh, status, errors, console, read, grep.
+    read/grep act on the live pane (pane: model|output). Per-step continue_on_error: true
     keeps going after a failure.
     Example:
       [{"action":"snapshot","limit":20},{"action":"click","selector":"button"},
@@ -1068,6 +1080,29 @@ async def batch(steps_json: str, timeout_ms: int = 120_000,
             return await SESSION.screenshot(what=step.get("what", "editor"))
         if action == "refresh":
             return await EDITOR.refresh_preview(mode=step.get("mode", "hot"))
+        if action == "hover":
+            return await SESSION.hover(step["selector"], nth=step.get("nth", 0))
+        if action in ("errors", "console"):
+            return await EDITOR.console_errors()
+        if action in ("read", "grep"):
+            data = await EDITOR.read_live_pane(step.get("pane", "model"))
+            if not data.get("ok") or not isinstance(data.get("content"), str):
+                return data
+            lines = data["content"].splitlines()
+            if action == "read":
+                off = max(1, step.get("offset", 1)); lim = step.get("limit", 100)
+                return {"ok": True, "pane": step.get("pane", "model"),
+                        "offset": off, "total_lines": len(lines),
+                        "lines": lines[off-1:off-1+lim]}
+            flags = re.IGNORECASE if step.get("ignore_case", True) else 0
+            try:
+                rx = re.compile(step["pattern"], flags)
+            except re.error as e:
+                return {"ok": False, "error": f"bad regex: {e}"}
+            hits = [{"line": i+1, "text": t} for i, t in enumerate(lines) if rx.search(t)]
+            return {"ok": True, "pane": step.get("pane", "model"),
+                    "matches": hits[:step.get("max_matches", 40)],
+                    "total_matches": len(hits)}
         return await SESSION.status()
 
     results = []
@@ -1631,7 +1666,7 @@ TOOL_GROUPS = [
     ("Edit locally", "edit_list patch_local write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live"),
-    ("UI automation", "eval_js click type_text press snapshot wait set_viewport shot batch"),
+    ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import generator_stats comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
