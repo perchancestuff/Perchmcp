@@ -1004,6 +1004,83 @@ async def generate_text(instruction: str, start_with: str = "",
     return _ok(text=r.get("generatedText") or r.get("textProp") or r.get("text"))
 
 @mcp.tool()
+async def upload_perchance(path: str | None = None, content: str | None = None,
+                           expires: str = "never", content_type: str = "") -> str:
+    """
+    Upload to Perchance file storage via upload-plugin in the live generator.
+    Needs a live session on a generator importing:
+      upload = {import:upload-plugin}
+    Give exactly one of path / content. expires: never|1h|1d|1w|1mo|1y
+    (temporary files get much higher size/quota limits).
+    Returns url, size, deletion_url (delete within 3 days via delete_upload).
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start on a generator that "
+                    "imports upload-plugin first.")
+    if bool(path) == bool(content):
+        return _err("Give exactly one of path / content")
+    spans = {"never": None, "1h": 3600_000, "1d": 86_400_000, "1w": 604_800_000,
+             "1mo": 2_592_000_000, "1y": 31_536_000_000}
+    if expires not in spans:
+        return _err(f"expires must be one of {sorted(spans)}")
+    if path:
+        fp = Path(path).expanduser()
+        if not fp.is_file():
+            return _err(f"no such file: {path}")
+        data = fp.read_bytes()
+        if not content_type:
+            import mimetypes
+            content_type = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
+        payload = base64.b64encode(data).decode()
+        make_blob = (f"new Blob([Uint8Array.from(atob({json.dumps(payload)}), "
+                     f"c => c.charCodeAt(0))], {{type: {json.dumps(content_type)}}})")
+        sha = hashlib.sha256(data).hexdigest()
+    else:
+        make_blob = json.dumps(content)
+        sha = hashlib.sha256(content.encode()).hexdigest()
+    opts = "{}" if spans[expires] is None else f"{{expires: Date.now() + {spans[expires]}}}"
+    js = f"""async () => {{
+      const fn = (typeof root !== 'undefined') ? root.upload : undefined;
+      if (typeof fn !== 'function')
+        return {{ok:false, error:'root.upload missing: add '
+          + 'upload = {{import:upload-plugin}} to lists pane, save, refresh'}};
+      const r = await fn({make_blob}, {opts});
+      return {{ok: !r.error, url: r.url ? String(r.url) : null, size: r.size ?? null,
+               error: r.error || null, deletion_url: r.deletionUrl ? String(r.deletionUrl) : null}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        out = result["result"]
+        out["sha256"] = sha
+        out["expires"] = expires
+        return json.dumps(out, ensure_ascii=False, indent=2)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
+async def delete_upload(deletion_url: str) -> str:
+    """Delete a Perchance upload via its deletion_url (within 3 days of upload)."""
+    if "perchance" not in deletion_url and "uploads.dev" not in deletion_url:
+        return _err("deletion_url does not look like a Perchance upload URL")
+    js = f"""async () => {{
+      const r = await fetch({json.dumps(deletion_url)});
+      let body = null;
+      try {{ body = await r.json(); }} catch (e) {{}}
+      return {{ok: !!(body && body.success), status: r.status, body}};
+    }}"""
+    if SESSION.running:
+        result = await SESSION.evaluate(js)
+        if isinstance(result, dict) and isinstance(result.get("result"), dict):
+            return json.dumps(result["result"], ensure_ascii=False, indent=2)
+        return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+    import urllib.request
+    try:
+        with urllib.request.urlopen(deletion_url, timeout=30) as resp:
+            body = json.loads(resp.read().decode() or "{}")
+        return json.dumps({"ok": bool(body.get("success")), "body": body}, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool()
 async def help_tools() -> str:
     """Operating guide for perch — the Perchance MCP server."""
     guide = {
@@ -1061,7 +1138,7 @@ TOOL_GROUPS = [
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live push_src push_all save_live"),
     ("UI automation", "eval_js click type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
-    ("Sharing & meta", "upload_public help_tools"),
+    ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
 ]
 
 def _pretty_tools() -> None:
