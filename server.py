@@ -22,13 +22,15 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.mcpserver import MCPServer as FastMCP  # SDK v2
 except ModuleNotFoundError:
-    raise SystemExit(
-        "perch: 'mcp' not found in this Python (" + sys.executable + ").\n"
-        "Run with the venv Python, e.g. ~/perch/.venv/bin/python server.py\n"
-        "Install deps there: pip install -r requirements.txt "
-        "(pins mcp==1.30.0; v2 breaks the FastMCP import).")
+    try:
+        from mcp.server.fastmcp import FastMCP  # SDK v1
+    except ModuleNotFoundError:
+        raise SystemExit(
+            "perch: 'mcp' not found in this Python (" + sys.executable + ").\n"
+            "Run with the venv Python, e.g. ~/perch/.venv/bin/python server.py\n"
+            "Install deps there: pip install -r requirements.txt")
 
 from core.api import PerchanceAPI
 from core.browser import BrowserSession

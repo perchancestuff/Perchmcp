@@ -23,10 +23,10 @@ cd Perchmcp
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-playwright install 【entity-firefox¦canonical_name=Firefox】         # only needed for live-editor tools
+playwright install firefox         # only needed for live-editor tools
 ```
 
-> **Do not upgrade `mcp` past v1.** `requirements.txt` pins `mcp==1.30.0`; v2 moved `FastMCP` and breaks the import. If you see `ModuleNotFoundError: No module named 'mcp'`, you're running the wrong Python. Use the venv one.
+> Works with `mcp` SDK v1 and v2 (`mcp>=1.30,<3`). If you see `perch: 'mcp' not found in this Python`, you're running the wrong Python. Use the venv one.
 
 Point your MCP client at the **venv Python** (sample in [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json)):
 
