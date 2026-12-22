@@ -53,7 +53,7 @@ Running `server.py` directly in a terminal just sits there waiting for an MCP cl
 
 Inspecting a generator you don't own? Start read-only: `python server.py --read-only` (or `PERCH_READ_ONLY=1`).
 
-Only 15 browser-free read tools register (pull, fetch, outline, analyze, grep, diffs). No `eval_js`, no writes, no save, and no `start`, so there is no logged-in browser session for a prompt-injected generator to reach. The boundary is registration, not instructions to the model. Note `pull` still writes the local workspace copy; read-only means your Perchance account, not your disk.
+Only 15 browser-free read tools register (pull, fetch, outline, analyze, grep, diffs). No `eval_js`, no writes, no save, and no `start`, so there is no logged-in browser session for a prompt-injected generator to reach. The boundary is registration, not instructions to the model. Note `pull` still writes the local workspace copy; read-only means your Perchance account, not your disk. In read-only mode `pull` ignores `force=True`, so it cannot overwrite your local edits. Flags fail closed: an unknown flag or an unrecognized `PERCH_READ_ONLY` value stops the server with an error instead of silently registering everything.
 
 To trim context instead, `--profile=core` registers 20 tools (browser-free plus local edits), `--profile=live` registers 49 (adds live session, UI, and sync), and the default `full` registers all 66. `PERCH_PROFILE` works too. Check any mode with `python server.py --read-only --tools`.
 

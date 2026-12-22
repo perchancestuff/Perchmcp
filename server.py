@@ -66,10 +66,25 @@ _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_loca
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
-for _a in sys.argv[1:]:
-    if _a.startswith("--profile="): _PROFILE=_a.split("=",1)[1].lower()
+_READONLY=False
+_env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
+if _env_ro in ("1","true","yes","on"): _READONLY=True
+elif _env_ro not in ("","0","false","no","off"):
+    raise SystemExit(f"perch: PERCH_READ_ONLY={_env_ro!r} not understood, use 1/true/yes/on or 0/false/no/off")
+_args=sys.argv[1:]; _i=0
+while _i<len(_args):
+    _a=_args[_i]
+    if _a=="--read-only": _READONLY=True
+    elif _a=="--tools": pass
+    elif _a.startswith("--profile="): _PROFILE=_a.split("=",1)[1].lower()
+    elif _a=="--profile":
+        _i+=1
+        if _i>=len(_args): raise SystemExit("perch: --profile needs a value: core, live, or full")
+        _PROFILE=_args[_i].lower()
+    else:
+        raise SystemExit(f"perch: unknown flag {_a!r}. Known flags: --read-only, --profile=core|live|full, --tools")
+    _i+=1
 if _PROFILE not in ("core","live","full"): raise SystemExit(f"perch: unknown profile {_PROFILE!r}, use core, live, or full")
-_READONLY="--read-only" in sys.argv or _os.environ.get("PERCH_READ_ONLY")=="1"
 _ENABLED=_READ_ONLY if _READONLY else {"core":_CORE,"live":_LIVE}.get(_PROFILE)
 if _ENABLED is not None:
     _orig_tool=mcp.tool
@@ -108,8 +123,10 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
     Browser-free: fetch generator source (main.pjs + index.html) into local workspace.
     Conflict check: if local files were edited since the last pull (baseline
     manifest) and differ from remote, refuse and report instead of clobbering.
-    force=True overwrites anyway.
+    force=True overwrites anyway, except in --read-only mode where force is
+    ignored so an inspecting agent cannot clobber local edits.
     """
+    if _READONLY: force=False
     t0 = time.perf_counter()
     try:
         gen = WORKSPACE.root / name
