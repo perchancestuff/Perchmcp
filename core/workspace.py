@@ -168,3 +168,52 @@ class Workspace:
         data["last_write"] = {"pane": pane, "ts": time.time()}
         data["name"] = name
         meta_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def snapshot_history(self, name: str, model: str, output: str, label: str) -> dict[str, Any]:
+        """Save panes under <name>/.history/<ts>/, prune to newest 20."""
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        base = self.root / name / ".history"
+        d = base / ts
+        n = 1
+        while d.exists():
+            n += 1
+            d = base / f"{ts}-{n}"
+        d.mkdir(parents=True)
+        (d / "main.pjs").write_text(model, encoding="utf-8")
+        (d / "index.html").write_text(output, encoding="utf-8")
+        meta = {"id": d.name, "label": label, "ts": time.time(),
+                "model_sha256": hashlib.sha256(model.encode()).hexdigest()[:16],
+                "output_sha256": hashlib.sha256(output.encode()).hexdigest()[:16],
+                "model_lines": model.count("\n") + (1 if model else 0),
+                "output_lines": output.count("\n") + (1 if output else 0)}
+        (d / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        snaps = sorted(p for p in base.iterdir() if p.is_dir())
+        for old in snaps[:-20]:
+            for f in old.iterdir():
+                f.unlink()
+            old.rmdir()
+        return meta
+
+    def list_history(self, name: str) -> list[dict[str, Any]]:
+        base = self.root / name / ".history"
+        if not base.is_dir():
+            return []
+        out = []
+        for d in sorted((p for p in base.iterdir() if p.is_dir()), reverse=True):
+            try:
+                out.append(json.loads((d / "meta.json").read_text(encoding="utf-8")))
+            except Exception:
+                out.append({"id": d.name})
+        return out
+
+    def restore_history(self, name: str, snap_id: str) -> dict[str, Any]:
+        d = self.root / name / ".history" / snap_id
+        if not d.is_dir():
+            raise FileNotFoundError(f"No snapshot '{snap_id}' for '{name}'. Run history first.")
+        model = (d / "main.pjs").read_text(encoding="utf-8")
+        output = (d / "index.html").read_text(encoding="utf-8")
+        self.write_model(name, model)
+        self.write_output(name, output)
+        return {"id": snap_id,
+                "model_sha256": hashlib.sha256(model.encode()).hexdigest()[:16],
+                "output_sha256": hashlib.sha256(output.encode()).hexdigest()[:16]}

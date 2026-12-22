@@ -62,9 +62,9 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list diff_local read_file_local diff_src generator_stats help_tools".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list diff_local read_file_local diff_src generator_stats help_tools history".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -75,7 +75,7 @@ _args=sys.argv[1:]; _i=0
 while _i<len(_args):
     _a=_args[_i]
     if _a=="--read-only": _READONLY=True
-    elif _a=="--tools": pass
+    elif _a in ("--tools","doctor","--doctor"): pass
     elif _a.startswith("--profile="): _PROFILE=_a.split("=",1)[1].lower()
     elif _a=="--profile":
         _i+=1
@@ -861,7 +861,8 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
         return _err(f"Live session is not on '{name}' "
                     f"(running={SESSION.running}, generator={SESSION.generator_name}). "
                     f"Call start first.", plan=plan)
-    # Src first (draft init can revert unsaved pane edits), panes next,
+    snap = WORKSPACE.snapshot_history(name, remote_panes["model"], remote_panes["output"], "pre-push_all")
+        # Src first (draft init can revert unsaved pane edits), panes next,
     # then exactly one save for both.
     (gen_dir / "src").mkdir(parents=True, exist_ok=True)
     src_res = json.loads(await push_src(name, dry_run=False, delete=delete,
@@ -901,7 +902,49 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
     return _ok(name=name, dry_run=False, applied=True, plan=plan,
                pane_results=pane_results, src=src_res, save=save_res,
                verified_panes=verified_panes, verified_src=verified_src,
-               verified=bool(verified_panes and verified_src))
+               verified=bool(verified_panes and verified_src), history_snapshot=snap["id"],
+                   note="undo restores the pre-push state")
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def history(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
+    """List local snapshots for a generator, newest first.
+
+    A snapshot of the remote panes is taken automatically before every
+    applied push_all and before every undo, kept under
+    .perchance-workspace/<name>/.history/ (newest 20). Use undo to
+    restore one. Read-only: lists disk state, touches nothing remote.
+    """
+    snaps = WORKSPACE.list_history(name)
+    return _ok(name=name, snapshots=snaps, count=len(snaps),
+               note="undo(name) restores the newest; undo(name, steps=2) the one before that" if snaps else "No snapshots yet; one is taken before the next applied push_all")
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def undo(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], steps: Annotated[int, Field(description='How many snapshots back to restore; 1 is the most recent pre-push state')] = 1) -> str:
+    """Ctrl+Z for agent edits: restore panes from a pre-push snapshot.
+
+    Snapshots current local panes first (so undo is itself undoable),
+    restores the chosen snapshot into the workspace, and if a live
+    session is on this generator, pushes and saves it with the usual
+    hash verification. Without a live session only the workspace is
+    restored; start + push_all applies it. Src files are not restored.
+    """
+    snaps = WORKSPACE.list_history(name)
+    if not snaps:
+        return _err(f"No snapshots for '{name}'. One is taken before each applied push_all.")
+    if steps < 1 or steps > len(snaps):
+        return _err(f"steps={steps} out of range; {len(snaps)} snapshot(s) available.", snapshots=[x["id"] for x in snaps])
+    target = snaps[steps - 1]
+    gen_dir = WORKSPACE.root / name
+    cur_m = (gen_dir / "main.pjs").read_text(encoding="utf-8") if (gen_dir / "main.pjs").is_file() else ""
+    cur_o = (gen_dir / "index.html").read_text(encoding="utf-8") if (gen_dir / "index.html").is_file() else ""
+    pre = WORKSPACE.snapshot_history(name, cur_m, cur_o, "pre-undo")
+    restored = WORKSPACE.restore_history(name, target["id"])
+    if SESSION.running and SESSION.generator_name == name:
+        pushed = json.loads(await push_all(name, dry_run=False))
+        return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)
+    return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=False,
+               note="Workspace restored only. start on this generator, then push_all(dry_run=false) to apply.")
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def save_live() -> str:
@@ -1718,10 +1761,10 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists grep_source find_list history"),
     ("Edit locally", "edit_list patch_local write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
-    ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live"),
+    ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),
     ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import generator_stats comments_embed server_set_code server_rpc server_message"),
@@ -1751,7 +1794,48 @@ def _pretty_tools() -> None:
             table.add_row(f"[bold cyan]{group}[/bold cyan]", names.replace(" ", "  "))
         console.print(table)
 
+
+def _doctor() -> int:
+    """perch doctor: check install, browser, workspace; print MCP config."""
+    import importlib.metadata as _md, platform, shutil
+    ok = True
+    def line(label, good, detail=""):
+        nonlocal ok
+        ok = ok and good
+        print(f"{'ok  ' if good else 'FAIL'} {label}" + (f"  {detail}" if detail else ""))
+    print(f"perch doctor  python {platform.python_version()}  {platform.system()} {platform.machine()}")
+    line("python >= 3.11", sys.version_info >= (3, 11), sys.executable)
+    for pkg in ("mcp", "httpx", "playwright", "pydantic", "rich"):
+        try:
+            line(pkg, True, _md.version(pkg))
+        except Exception:
+            line(pkg, False, "not installed")
+    node = shutil.which("node")
+    print(f"{'ok  ' if node else 'warn'} node" + (f"  {node}" if node else "  not on PATH (Termux live mode needs it)"))
+    bp = _os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(Path.home() / "ms-playwright")
+    browsers = [p.name for p in Path(bp).glob("*")] if Path(bp).is_dir() else []
+    sys_chrome = _os.environ.get("PERCH_BROWSER_PATH") or shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
+    line("browser", bool(browsers or sys_chrome),
+         ", ".join(browsers) or sys_chrome or "none found: playwright install firefox (Termux: pkg install x11-repo chromium nodejs)")
+    if not _os.environ.get("DISPLAY"):
+        print(f"{'ok  ' if shutil.which('Xvfb') else 'warn'} Xvfb" + ("" if shutil.which("Xvfb") else "  no DISPLAY and no Xvfb; headed live mode may fail"))
+    try:
+        WORKSPACE.root.mkdir(parents=True, exist_ok=True)
+        probe = WORKSPACE.root / ".doctor-probe"; probe.write_text("x"); probe.unlink()
+        line("workspace writable", True, str(WORKSPACE.root))
+    except Exception as e:
+        line("workspace writable", False, str(e))
+    server_py = Path(__file__).resolve()
+    cmd = [sys.executable, str(server_py)] if server_py.name == "server.py" and "site-packages" not in str(server_py) else ["perch"]
+    print("\nMCP config (Claude Code / Cursor / generic):")
+    print(json.dumps({"mcpServers": {"perch": {"command": cmd[0], "args": cmd[1:]}}}, indent=2))
+    print("\nRead-only variant: add \"--read-only\" to args. Smaller context: \"--profile=core\".")
+    print("\nAll good." if ok else "\nFix the FAIL lines above, then re-run: perch doctor")
+    return 0 if ok else 1
+
 def main() -> None:
+    if "doctor" in sys.argv or "--doctor" in sys.argv:
+        raise SystemExit(_doctor())
     if "--tools" in sys.argv:
         _pretty_tools()
         return

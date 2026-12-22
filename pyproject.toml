@@ -1,6 +1,6 @@
 [project]
 name = "perch-mcp"
-version = "1.0.5"
+version = "1.0.6"
 description = "The better MCP server for Perchance.org generators — pull, DSL tools, workspace, live editor"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,6 +21,7 @@ dev = ["pytest>=8.0", "ruff>=0.4"]
 
 [project.scripts]
 perch = "server:main"
+perch-mcp = "server:main"
 
 [project.urls]
 Homepage = "https://github.com/perchancestuff/Perchmcp"
@@ -49,3 +50,6 @@ include = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.hatch.build.targets.wheel.force-include]
+"server.py" = "server.py"
