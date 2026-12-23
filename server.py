@@ -674,6 +674,23 @@ async def delete_src_live(path: Annotated[str, Field(description='File path, rel
 def _gen_dir(name: str) -> Path:
     return WORKSPACE.path_for(name).resolve()
 
+def _write_baseline(gen_dir: Path) -> int:
+    """Record current workspace file hashes as the pull/push baseline."""
+    files = {}
+    for rel in ("main.pjs", "index.html"):
+        f = gen_dir / rel
+        if f.is_file():
+            files[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
+    src_dir = gen_dir / "src"
+    if src_dir.is_dir():
+        for f in sorted(src_dir.rglob("*")):
+            if f.is_file():
+                files[f.relative_to(gen_dir).as_posix()] = \
+                    hashlib.sha256(f.read_bytes()).hexdigest()
+    (gen_dir / ".perch-baseline.json").write_text(
+        json.dumps({"files": files}, indent=2))
+    return len(files)
+
 def _safe_upload_path(path: str) -> Path:
     fp = Path(path).expanduser()
     if not fp.is_absolute():
@@ -890,7 +907,7 @@ async def diff_src(name: Annotated[str, Field(description='Generator name, the <
         "local_files": {}}, note="No local src/ dir; treated as empty.")
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
-async def push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False) -> str:
+async def push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False) -> str:
     """Sync panes + src/ from workspace to generator in one reviewed plan.
 
     Panes: local main.pjs/index.html vs remote (sha256 + unified diff).
@@ -898,7 +915,9 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
     Applying needs a live session already on this generator: changed
     panes are written live, src applied via push_src, one server save
     total, then remote panes + manifest re-verified. Remote src files
-    missing locally are deleted only with delete=true.
+    missing locally are deleted only with delete=true. Refuses when the
+    remote diverged from the pull baseline (browser edits since pull)
+    unless force=true; baseline updates after a verified push.
      Panes plus src/ from workspace. Not push_src (src/ only), not save_live (saves live editor, not workspace)."""
     gen_dir = _gen_dir(name)
     local_panes = {}
@@ -932,14 +951,45 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
     src_plan = plan["src"] or {}
     src_work = bool(src_plan.get("adds") or src_plan.get("changed")
                     or (delete and src_plan.get("deletes")))
+    baseline = {}
+    bp = gen_dir / ".perch-baseline.json"
+    if bp.is_file():
+        try: baseline = json.loads(bp.read_text()).get("files", {})
+        except Exception: baseline = {}
+    diverged = []
+    for pane, fname in (("model", "main.pjs"), ("output", "index.html")):
+        base = baseline.get(fname)
+        if base and pane_plan[pane]["remote_sha256"] != base \
+                and pane_plan[pane]["changed"]:
+            diverged.append({"file": fname, "kind": "pane",
+                             "baseline_sha256": base[:16],
+                             "remote_sha256": pane_plan[pane]["remote_sha256"][:16]})
+    local_src_files = src_plan.get("local_files") or {}
+    for path in src_plan.get("changed") or []:
+        rel = f"src/{path}"
+        if baseline.get(rel) == (local_src_files.get(path) or {}).get("sha256"):
+            diverged.append({"file": rel, "kind": "src",
+                             "note": "local unchanged since pull, remote changed"})
+    for path in src_plan.get("adds") or []:
+        rel = f"src/{path}"
+        if rel in baseline and baseline[rel] == (local_src_files.get(path) or {}).get("sha256"):
+            diverged.append({"file": rel, "kind": "src",
+                             "note": "deleted remotely since pull, push would re-add"})
+    plan["remote_diverged"] = diverged
     if dry_run:
             return _ok(name=name, dry_run=True, plan=plan,
-                   note="Re-run with dry_run=false to apply"
+                   note=("Remote diverged from pull baseline; applying needs force=true and overwrites browser edits. " if diverged else "") + "Re-run with dry_run=false to apply"
                         + ("; src deletes also need delete=true."
                            if src_plan.get("deletes") and not delete else "."))
     if not changed_panes and not src_work:
-            return _ok(name=name, dry_run=False, applied=False, plan=plan,
-                   note="Nothing to push.")
+        _write_baseline(gen_dir)
+        return _ok(name=name, dry_run=False, applied=False, plan=plan,
+                   note="Nothing to push. Baseline synced to current state.")
+    if diverged and not force:
+        return _err("Remote diverged from pull baseline; push would "
+                    "overwrite browser edits since pull. pull to inspect, "
+                    "or re-run with force=true to overwrite.",
+                    plan=plan, remote_diverged=diverged)
     if not SESSION.running or SESSION.generator_name != name:
         return _err(f"Live session is not on '{name}' "
                     f"(running={SESSION.running}, generator={SESSION.generator_name}). "
@@ -982,7 +1032,10 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
     verified_src = bool(after_src.get("ok")) and set(after_files) == expected_src and all(
         int((after_files[k] or {}).get("size") or -1) == local_src[k]["size"]
         for k in local_src)
+    baseline_files = _write_baseline(gen_dir) \
+        if verified_panes and verified_src else None
     return _ok(name=name, dry_run=False, applied=True, plan=plan,
+               baseline_files=baseline_files,
                pane_results=pane_results, src=src_res, save=save_res,
                verified_panes=verified_panes, verified_src=verified_src,
                verified=bool(verified_panes and verified_src), history_snapshot=snap["id"],
@@ -1041,7 +1094,7 @@ async def undo(name: Annotated[str, Field(description='Generator name, the <name
     pre = WORKSPACE.snapshot_history(name, cur_m, cur_o, "pre-undo")
     restored = WORKSPACE.restore_history(name, target["id"])
     if SESSION.running and SESSION.generator_name == name:
-        pushed = json.loads(await push_all(name, dry_run=False))
+        pushed = json.loads(await push_all(name, dry_run=False, force=True))
         return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)
     return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=False,
                note="Workspace restored only. start on this generator, then push_all(dry_run=false) to apply.")
@@ -1390,13 +1443,12 @@ async def generate_text(instruction: Annotated[str, Field(description='Instructi
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def upload_perchance(path: Annotated[str | None, Field(description='File path, relative to the generator src/ or workspace folder')] = None, content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
-                           url: Annotated[str | None, Field(description='Full URL to open or fetch')] = None,
                            expires: Annotated[str, Field(description="How long the upload lasts before auto-deletion, e.g. '3mo'")] = "never", content_type: Annotated[str, Field(description='MIME type of the uploaded content')] = "") -> str:
     """
     Upload to Perchance file storage via upload-plugin in the live generator.
     Needs a live session on a generator importing:
       upload = {import:upload-plugin}
-    Give exactly one of path / content / url. expires: never|1h|1d|1w|1mo|3mo|1y
+    Give exactly one of path / content. expires: never|1h|1d|1w|1mo|3mo|1y
     Returns sha256 of the source and verified=true when a readback of the
     uploaded URL hash-matches it.
     (temporary files get much higher size/quota limits).
@@ -1405,8 +1457,8 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
     if not SESSION.running:
         return _err("No live session. Call start on a generator that "
                     "imports upload-plugin first.")
-    if sum(bool(x) for x in (path, content, url)) != 1:
-        return _err("Give exactly one of path / content / url")
+    if sum(bool(x) for x in (path, content)) != 1:
+        return _err("Give exactly one of path / content")
     spans = {"never": None, "1h": 3600_000, "1d": 86_400_000, "1w": 604_800_000,
              "1mo": 2_592_000_000, "3mo": 7_776_000_000, "1y": 31_536_000_000}
     if expires not in spans:
@@ -1422,24 +1474,6 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
         if not content_type:
             import mimetypes
             content_type = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
-        payload = base64.b64encode(data).decode()
-        make_blob = (f"new Blob([Uint8Array.from(atob({json.dumps(payload)}), "
-                     f"c => c.charCodeAt(0))], {{type: {json.dumps(content_type)}}})")
-        sha = hashlib.sha256(data).hexdigest()
-    elif url:
-        import urllib.request
-        if not url.startswith(("http://", "https://")):
-            return _err("url must start with http:// or https://")
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "perch-mcp"})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = resp.read(50_000_001)
-                if not content_type:
-                    content_type = resp.headers.get_content_type()
-        except Exception as e:
-            return _err(f"fetching url failed: {e}")
-        if len(data) > 50_000_000:
-            return _err("url content over 50MB cap")
         payload = base64.b64encode(data).decode()
         make_blob = (f"new Blob([Uint8Array.from(atob({json.dumps(payload)}), "
                      f"c => c.charCodeAt(0))], {{type: {json.dumps(content_type)}}})")

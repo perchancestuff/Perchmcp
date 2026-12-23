@@ -31,7 +31,7 @@ async def main():
             b = await call(s, "batch", {"steps_json": json.dumps(steps)})
             print("\nBATCH completed:", b.get("completed"), "/", b.get("steps"))
             up = await call(s, "upload_perchance",
-                {"url": "https://example.com/", "expires": "1h",
+                {"content": "<h1>perch upload test</h1>", "expires": "1h",
                  "content_type": "text/html"})
             print("\nUPLOAD ok:", up.get("ok"), "verified:", up.get("verified"),
                   "bytes:", up.get("readback_bytes"))
