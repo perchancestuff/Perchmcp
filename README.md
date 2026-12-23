@@ -207,7 +207,7 @@ Handlers are synchronous and events are objects (`{type, conn, data}`). Also ava
 ## Built with perch
 
 **[Perch Reader](https://perchance.org/perch-reader)** — a fork of an
-existing in-browser TTS reader (Kokoro, Pocket, Piper, voice cloning,
+in-browser TTS reader by [anon-atmoic](https://github.com/anon-atmoic) ([u/Anon_atomic](https://www.reddit.com/user/Anon_atomic)) (Kokoro, Pocket, Piper, voice cloning,
 audiobooks), made entirely through perch from Termux: `pull` it, inspect
 it on disk, patch in a Media Session lock-screen player, sleep timer with
 fade-out, a pronunciation dictionary, and a speed control, then `push_all`
