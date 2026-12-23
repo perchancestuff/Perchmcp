@@ -7,7 +7,7 @@
 
 **The MCP server for [Perchance.org](https://perchance.org) generators.**
 
-[![CI](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml) [![perch MCP server](https://glama.ai/mcp/servers/perchancestuff/Perchmcp/badges/card.svg)](https://glama.ai/mcp/servers/perchancestuff/Perchmcp) [![PyPI](https://img.shields.io/pypi/v/perch-mcp)](https://pypi.org/project/perch-mcp/) [![Python](https://img.shields.io/pypi/pyversions/perch-mcp)](https://pypi.org/project/perch-mcp/) [![License](https://img.shields.io/github/license/perchancestuff/Perchmcp)](LICENSE)
+[![CI](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml) [![perch MCP server](https://glama.ai/mcp/servers/perchancestuff/Perchmcp/badges/card.svg)](https://glama.ai/mcp/servers/perchancestuff/Perchmcp) [![PyPI](https://img.shields.io/pypi/v/perch-mcp)](https://pypi.org/project/perch-mcp/) [![Python](https://img.shields.io/pypi/pyversions/perch-mcp)](https://pypi.org/project/perch-mcp/) [![License](https://img.shields.io/github/license/perchancestuff/Perchmcp)](LICENSE) [[GitHub stars](https://img.shields.io/github/stars/perchancestuff/Perchmcp?style=social)](https://github.com/perchancestuff/Perchmcp)
 
 ![perch demo](assets/demo-live.gif)
 
