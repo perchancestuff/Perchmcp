@@ -113,7 +113,7 @@ Undo that last push.
 
 | Group | Tools | Needs browser? |
 |---|---|---|
-| Read & analyze | `pull` `fetch_generator` `list_src` `get_src` `workspace_status` `read_local` `outline` `analyze_lists` `audit_age_gate` `audit_publish` `generator_stats` `recent_generators` `community_posts` `dynamic_meta` `check_ownership` `grep_source` `find_list` `history` | No |
+| Read & analyze | `pull` `fetch_generator` `list_src` `get_src` `workspace_status` `read_local` `outline` `analyze_lists` `audit_age_gate` `audit_publish` `generator_stats` `recent_generators` `community_posts` `dynamic_meta` `check_ownership` `stale_check` `import_graph` `grep_source` `find_list` `history` | No |
 | Edit locally | `edit_list` `patch_local` `fork_generator` `snapshot_generator` `write_local` `write_file_local` `read_file_local` `move_src` `diff_local` `diff_src` | No |
 | Live session | `start` `status` `stop` `navigate` `read_live` `write_live` `patch_live` `copy_lines` `refresh` `console_errors` | Yes |
 | Sync & save | `init_src_draft` `list_src_live` `read_src_live` `write_src_live` `delete_src_live` `move_src_live` `push_src` `push_all` `save_live` `undo` | Yes |

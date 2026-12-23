@@ -65,7 +65,7 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta help_tools history audit_publish".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history audit_publish".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
@@ -1723,6 +1723,87 @@ async def check_ownership(name: Annotated[str, Field(description='Generator name
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def stale_check(name: Annotated[str, Field(description='Generator name; empty = every generator in the workspace')] = "") -> str:
+    """Check workspace copies against remote: per generator, whether local files changed since last pull, whether remote changed since last pull, or both (conflict risk before push_all). Browser-free, read-only. Use before pushing, or after editing in the browser. Not workspace_status (local only); not pull (overwrites local); not diff_local (line diff for one generator)."""
+    try:
+        names = [name] if name else WORKSPACE.list_generators()
+        results = []
+        for gen_name in names:
+            gen = WORKSPACE.root / gen_name
+            baseline = {}
+            bp = gen / ".perch-baseline.json"
+            if bp.is_file():
+                try: baseline = json.loads(bp.read_text()).get("files", {})
+                except Exception: baseline = {}
+            remote = await API.fetch_generator(gen_name)
+            if not remote.get("ok"):
+                results.append({"name": gen_name, "status": "remote-unreachable"})
+                continue
+            remote_hashes = {
+                "main.pjs": hashlib.sha256((remote.get("modelText") or "").encode()).hexdigest(),
+                "index.html": hashlib.sha256((remote.get("outputTemplate") or "").encode()).hexdigest()}
+            local_changed, remote_changed, diverged = [], [], []
+            for rel, rhash in remote_hashes.items():
+                f = gen / rel
+                if not f.is_file():
+                    continue
+                lhash = hashlib.sha256(f.read_bytes()).hexdigest()
+                if lhash == rhash: continue
+                base = baseline.get(rel)
+                if base and lhash != base: local_changed.append(rel)
+                if base and rhash != base: remote_changed.append(rel)
+                if lhash != rhash and not base: diverged.append(rel)
+            if local_changed and remote_changed: status = "both-changed"
+            elif remote_changed: status = "remote-changed"
+            elif local_changed: status = "local-changed"
+            elif diverged: status = "diverged-no-baseline"
+            else: status = "clean"
+            entry = {"name": gen_name, "status": status,
+                     "local_changed": local_changed, "remote_changed": remote_changed}
+            if diverged: entry["diverged"] = diverged
+            stats = await API.generator_stats(gen_name)
+            if stats.get("ok"):
+                entry["remote_last_edit"] = stats.get("lastEditTime")
+                entry["views"] = stats.get("views")
+            results.append(entry)
+        summary = {}
+        for r in results: summary[r["status"]] = summary.get(r["status"], 0) + 1
+        return _ok(summary=summary, generators=results)
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def import_graph(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], depth: Annotated[int, Field(description='How many import levels to walk, 1-3')] = 2) -> str:
+    """Recursive import graph for a generator: every generator it imports, level by level, with lists-pane sizes. Browser-free, read-only. Use before forking or auditing what a generator really pulls in, or to find which plugin provides a function. Not outline (lists inside one generator); not pull (copies source); not generator_stats (views/meta for one generator)."""
+    try:
+        depth = max(1, min(depth, 3))
+        seen, levels, frontier = {name}, [], [name]
+        root = await API.dependencies(name)
+        if not root.get("ok"):
+            return _err(root.get("error") or "not found", name=name)
+        total_chars = root["model_chars"] + root["output_chars"]
+        for level in range(depth):
+            nodes, nxt = [], []
+            for gen_name in frontier:
+                data = root if gen_name == name else await API.dependencies(gen_name)
+                if not data.get("ok"):
+                    nodes.append({"name": gen_name, "error": data.get("error")})
+                    continue
+                deps = []
+                for d in data["dependencies"]:
+                    deps.append(d)
+                    total_chars += d["model_chars"]
+                    if d["name"] not in seen:
+                        seen.add(d["name"]); nxt.append(d["name"])
+                nodes.append({"name": gen_name, "imports": data["imports"], "dependencies": deps})
+            levels.append({"level": level, "generators": nodes})
+            frontier = nxt
+            if not frontier: break
+        return _ok(name=name, unique_generators=len(seen), total_source_chars=total_chars, levels=levels)
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def comments_embed(channel: Annotated[str, Field(description='Comments channel name')] = "", width: Annotated[int, Field(description='Width in pixels')] = 300, height: Annotated[int, Field(description='Height in pixels')] = 250) -> str:
     """
     comments-plugin: get the embed HTML for a comments section on the live
@@ -1905,7 +1986,7 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts dynamic_meta check_ownership"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts dynamic_meta check_ownership stale_check import_graph"),
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),

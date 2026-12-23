@@ -461,3 +461,20 @@ class PerchanceAPI:
                 "editor_payload_revision": g.get("editorPayloadRevision"),
                 "src_files": sorted((g.get("srcManifest") or {}).keys()),
                 "dependencies": [d.get("name") for d in data.get("dependencies") or []]}
+
+    async def dependencies(self, name: str) -> dict[str, Any]:
+        """POST /api/getGeneratorPageData -> direct imports + dependency source sizes."""
+        client = await self._get_client()
+        r = await client.post(f"{BASE}/api/getGeneratorPageData", json={"generatorName": name})
+        if r.status_code != 200:
+            return {"ok": False, "name": name, "error": f"HTTP {r.status_code}"}
+        data = r.json()
+        g = data.get("generator") or {}
+        if data.get("status") != "success" or not g:
+            return {"ok": False, "name": name, "error": data.get("status") or "not found"}
+        return {"ok": True, "name": name, "imports": g.get("imports") or [],
+                "model_chars": len(g.get("modelText") or ""),
+                "output_chars": len(g.get("outputTemplate") or ""),
+                "dependencies": [{"name": d.get("name"),
+                                  "model_chars": len(d.get("modelText") or "")}
+                                 for d in data.get("dependencies") or []]}
