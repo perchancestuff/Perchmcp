@@ -347,8 +347,8 @@ async def fork_generator(source: Annotated[str, Field(description='Existing gene
         if not remote.get("ok"):
             return _err(f"Could not fetch '{source}'")
         d = WORKSPACE.gen_dir(target)
-        (d / "main.pjs").write_text(remote.get("modelText") or "", encoding="utf-8")
-        (d / "index.html").write_text(remote.get("outputTemplate") or "", encoding="utf-8")
+        (d / "main.pjs").write_text(remote.get("modelText") or "", encoding="utf-8", newline="")
+        (d / "index.html").write_text(remote.get("outputTemplate") or "", encoding="utf-8", newline="")
         exists_remote = bool((await API.fetch_generator(target)).get("ok"))
         return _ok(source=source, target=target, target_exists_remote=exists_remote,
                    note=("Target exists remotely: start(target) then push_all(target, dry_run=false)."
@@ -670,13 +670,9 @@ async def delete_src_live(path: Annotated[str, Field(description='File path, rel
     return json.dumps(await EDITOR.delete_src_live(path, save=save), ensure_ascii=False, indent=2)
 
 
-def _validate_gen_name(name: str) -> str:
-    if not name or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in name):
-        raise ValueError(f"bad generator name: {name!r}")
-    return name
 
 def _gen_dir(name: str) -> Path:
-    return (WORKSPACE.root / _validate_gen_name(name)).resolve()
+    return WORKSPACE.path_for(name).resolve()
 
 def _safe_upload_path(path: str) -> Path:
     fp = Path(path).expanduser()

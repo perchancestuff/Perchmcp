@@ -25,8 +25,18 @@ class Workspace:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
 
+    def path_for(self, name: str) -> Path:
+        if not name or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in name):
+            raise ValueError(f'bad generator name: {name!r}')
+        return self.root / name
+
+    def history_path(self, name: str, snap_id: str) -> Path:
+        if not snap_id or snap_id in ('.', '..') or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-' for c in snap_id):
+            raise ValueError(f'bad snapshot id: {snap_id!r}')
+        return self.path_for(name) / '.history' / snap_id
+
     def gen_dir(self, name: str) -> Path:
-        d = self.root / name
+        d = self.path_for(name)
         d.mkdir(parents=True, exist_ok=True)
         return d
 
@@ -53,7 +63,7 @@ class Workspace:
 
     def write_model(self, name: str, content: str) -> dict[str, Any]:
         p = self.model_path(name)
-        p.write_text(content, encoding="utf-8")
+        p.write_text(content, encoding="utf-8", newline="")
         self._touch_meta(name, "model")
         return {
             "ok": True,
@@ -64,7 +74,7 @@ class Workspace:
 
     def write_output(self, name: str, content: str) -> dict[str, Any]:
         p = self.output_path(name)
-        p.write_text(content, encoding="utf-8")
+        p.write_text(content, encoding="utf-8", newline="")
         self._touch_meta(name, "output")
         return {
             "ok": True,
@@ -172,15 +182,15 @@ class Workspace:
     def snapshot_history(self, name: str, model: str, output: str, label: str) -> dict[str, Any]:
         """Save panes under <name>/.history/<ts>/, prune to newest 20."""
         ts = time.strftime("%Y%m%d-%H%M%S")
-        base = self.root / name / ".history"
+        base = self.path_for(name) / ".history"
         d = base / ts
         n = 1
         while d.exists():
             n += 1
             d = base / f"{ts}-{n}"
         d.mkdir(parents=True)
-        (d / "main.pjs").write_text(model, encoding="utf-8")
-        (d / "index.html").write_text(output, encoding="utf-8")
+        (d / "main.pjs").write_text(model, encoding="utf-8", newline="")
+        (d / "index.html").write_text(output, encoding="utf-8", newline="")
         meta = {"id": d.name, "label": label, "ts": time.time(),
                 "model_sha256": hashlib.sha256(model.encode()).hexdigest()[:16],
                 "output_sha256": hashlib.sha256(output.encode()).hexdigest()[:16],
@@ -195,7 +205,7 @@ class Workspace:
         return meta
 
     def list_history(self, name: str) -> list[dict[str, Any]]:
-        base = self.root / name / ".history"
+        base = self.path_for(name) / ".history"
         if not base.is_dir():
             return []
         out = []
@@ -207,7 +217,7 @@ class Workspace:
         return out
 
     def restore_history(self, name: str, snap_id: str) -> dict[str, Any]:
-        d = self.root / name / ".history" / snap_id
+        d = self.history_path(name, snap_id)
         if not d.is_dir():
             raise FileNotFoundError(f"No snapshot '{snap_id}' for '{name}'. Run history first.")
         model = (d / "main.pjs").read_text(encoding="utf-8")
