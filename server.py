@@ -704,7 +704,7 @@ async def delete_src_live(path: Annotated[str, Field(description='File path, rel
 def _gen_dir(name: str) -> Path:
     return WORKSPACE.path_for(name).resolve()
 
-def _write_baseline(gen_dir: Path) -> int:
+def _write_baseline(gen_dir: Path, preserve: dict | None = None) -> int:
     """Record current workspace file hashes as the pull/push baseline."""
     files = {}
     for rel in ("main.pjs", "index.html"):
@@ -717,6 +717,8 @@ def _write_baseline(gen_dir: Path) -> int:
             if f.is_file() and not f.is_symlink():
                 files[f.relative_to(gen_dir).as_posix()] = \
                     hashlib.sha256(f.read_bytes()).hexdigest()
+    for _k, _v in (preserve or {}).items():
+        files.setdefault(_k, _v)
     _bp = gen_dir / ".perch-baseline.json"
     _tmp = _bp.with_suffix(".json.tmp")
     _tmp.write_text(json.dumps({"files": files}, indent=2))
@@ -920,9 +922,14 @@ async def _push_src_impl(name: Annotated[str, Field(description='Generator name,
     verified = after.get("ok") and set(after_files) == expected and all(
         int((after_files[k] or {}).get("size") or -1) == local[k]["size"]
         for k in local)
-    return _ok(name=name, dry_run=False, applied=True, plan=plan,
-               skipped_deletes=skipped_deletes, results=results,
-               save=save_res, manifest_after=after, verified=bool(verified))
+    _payload = dict(name=name, dry_run=False, applied=True, plan=plan,
+                    skipped_deletes=skipped_deletes, results=results,
+                    save=save_res, manifest_after=after,
+                    verified=bool(verified))
+    if not verified:
+        return _err("Src push applied and saved but verification failed; "
+                    "re-pull or diff_src before pushing again.", **_payload)
+    return _ok(**_payload)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -1097,10 +1104,23 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
             except Exception: _base = {}
         _base["main.pjs"] = pane_plan["model"]["local_sha256"]
         _base["index.html"] = pane_plan["output"]["local_sha256"]
-        _bp.write_text(json.dumps({"files": _base}, indent=2))
+        _btmp = _bp.with_suffix(".json.tmp")
+        _btmp.write_text(json.dumps({"files": _base}, indent=2))
+        _btmp.replace(_bp)
         baseline_files = len(_base)
     elif verified_panes and verified_src:
-        baseline_files = _write_baseline(gen_dir)
+        _preserve = {}
+        if not delete and src_plan.get("deletes"):
+            _bp0 = gen_dir / ".perch-baseline.json"
+            if _bp0.is_file():
+                try:
+                    _old = json.loads(_bp0.read_text()).get("files", {})
+                except Exception:
+                    _old = {}
+                _preserve = {f"src/{d}": _old[f"src/{d}"]
+                             for d in src_plan["deletes"]
+                             if f"src/{d}" in _old}
+        baseline_files = _write_baseline(gen_dir, preserve=_preserve)
     else:
         baseline_files = None
     _verified = bool(verified_panes and verified_src)
@@ -1132,6 +1152,13 @@ async def history(name: Annotated[str, Field(description='Generator name, the <n
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def undo(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], steps: Annotated[int, Field(description='How many snapshots back to restore; 1 is the most recent pre-push state')] = 1, dry_run: Annotated[bool, Field(description='Report the restore diff and remote divergence without writing anything; set false to apply')] = True) -> str:
+    """Restore panes from a pre-push snapshot. Applied undo is serialized with pushes to the same generator, including the workspace restore."""
+    if dry_run:
+        return await _undo_impl(name, steps, dry_run)
+    async with _push_lock(name):
+        return await _undo_impl(name, steps, dry_run)
+
+async def _undo_impl(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], steps: Annotated[int, Field(description='How many snapshots back to restore; 1 is the most recent pre-push state')] = 1, dry_run: Annotated[bool, Field(description='Report the restore diff and remote divergence without writing anything; set false to apply')] = True) -> str:
     """Ctrl+Z for agent edits: restore panes from a pre-push snapshot. dry_run=true (default) only reports the diff and whether the remote diverged (browser edit since last push); nothing is written.
 
     Snapshots current local panes first (so undo is itself undoable),
@@ -1169,7 +1196,7 @@ async def undo(name: Annotated[str, Field(description='Generator name, the <name
     pre = WORKSPACE.snapshot_history(name, cur_m, cur_o, "pre-undo")
     restored = WORKSPACE.restore_history(name, target["id"])
     if SESSION.running and SESSION.generator_name == name:
-        pushed = json.loads(await push_all(name, dry_run=False, force=True, panes_only=True))
+        pushed = json.loads(await _push_all_impl(name, dry_run=False, force=True, panes_only=True))
         if not pushed.get("ok") or not pushed.get("verified"):
             return _err("Workspace restored but pane push failed; remote unchanged or partly written, check pushed.", restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)
         return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)

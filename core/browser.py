@@ -50,10 +50,18 @@ class BrowserSession:
     def running(self) -> bool:
         return self._page is not None and not self._page.is_closed()
 
-    @staticmethod
-    def _redact(url):
+    def _redact(self, url=None):
+        # Also callable unbound as BrowserSession._redact(text) in tests.
         import re as _re
-        return _re.sub(r"collab=[^&#]*", "collab=REDACTED", url or "")
+        if isinstance(self, str) and url is None:
+            text, key = self, None
+        else:
+            text, key = url or "", getattr(self, "collab_key", None)
+        text = _re.sub(r"(?i)collab(?:=|%3d)[^&#\s]*", "collab=REDACTED", text)
+        if key:
+            from urllib.parse import quote as _q
+            text = text.replace(key, "REDACTED").replace(_q(key, safe=""), "REDACTED")
+        return text
 
     async def start(self, name: str, *, collab_key=None, force=False,
                     width=1500, height=900, headed=None, engine=None):
@@ -534,7 +542,13 @@ class BrowserSession:
           }
           return {url: location.href, title: document.title, count: out.length, elements: out};
         }""".replace("LIMIT", str(int(limit)))
-        return await self.evaluate(js, frame=frame)
+        _res = await self.evaluate(js, frame=frame)
+        if isinstance(_res, dict):
+            if _res.get("url"): _res["url"] = self._redact(_res["url"])
+            for _el in _res.get("elements") or []:
+                if isinstance(_el, dict) and _el.get("href"):
+                    _el["href"] = self._redact(_el["href"])
+        return _res
 
     async def press(self, key: str, *, selector: str | None = None) -> dict[str, Any]:
         page = self._get_page()
@@ -587,7 +601,7 @@ class BrowserSession:
         _u = urlparse(url)
         _host = (_u.hostname or '').lower()
         if _u.scheme != 'https' or not (_host == 'perchance.org' or _host.endswith('.perchance.org')):
-            return {'ok': False, 'error': f'navigate only allows https://perchance.org URLs: {url}'}
+            return {'ok': False, 'error': f'navigate only allows https://perchance.org URLs: {self._redact(url)}'}
         try:
             await self._page.goto(url, wait_until="domcontentloaded", timeout=60_000)
             return {"ok": True, "url": self._redact(self._page.url)}
@@ -600,6 +614,6 @@ class BrowserSession:
         assert self._page
         try:
             html = await self._page.content()
-            return {"ok": True, "length": len(html), "html_preview": html[:2000]}
+            return {"ok": True, "length": len(html), "html_preview": self._redact(html[:2000])}
         except Exception as e:
             return {"ok": False, "error": self._redact(str(e))}

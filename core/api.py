@@ -106,10 +106,11 @@ class PerchanceAPI:
                     return r.status_code, b""
                 chunks, total = [], 0
                 try:
-                    async for chunk in r.aiter_bytes():
+                    async for chunk in r.aiter_bytes(65536):
+                        if total + len(chunk) > cap:
+                            raise _DownloadError(
+                                f"download exceeds {cap} byte cap", cap + 1)
                         total += len(chunk)
-                        if total > cap:
-                            raise _DownloadError(f"download exceeds {cap} byte cap", total)
                         chunks.append(chunk)
                 except _DownloadError:
                     raise
@@ -329,6 +330,23 @@ class PerchanceAPI:
         if cache_path and cache_path.is_file():
             try: key_cache = _json.loads(cache_path.read_text())
             except Exception: key_cache = {}
+        def _is_link(_p):
+            try:
+                if _p.is_symlink():
+                    return True
+                _ij = getattr(_p, "is_junction", None)
+                if _ij is not None and _ij():
+                    return True
+                import os as _os
+                return bool(getattr(_os.lstat(_p), "st_file_attributes", 0) & 0x400)
+            except OSError:
+                return False
+        import unicodedata as _ud
+        _canon, _dupes = {}, set()
+        for _mp in manifest:
+            _c = _ud.normalize("NFC", _mp).casefold()
+            if _c in _canon: _dupes.update((_canon[_c], _mp))
+            else: _canon[_c] = _mp
         sem = asyncio.Semaphore(16)
         budget = [0]  # reserved actual bytes, cap 200MB
         async def one(path, entry):
@@ -336,12 +354,16 @@ class PerchanceAPI:
             if pp.is_absolute() or ".." in pp.parts or chr(92) in path or not pp.parts \
                     or ":" in pp.parts[0]:
                 return path, None, "unsafe path rejected"
+            if path in _dupes:
+                return path, None, "manifest path collides with another entry on case/Unicode-insensitive filesystems"
             if gen_dir is not None:
+                if _is_link(gen_dir):
+                    return path, None, "symlink/junction generator directory rejected"
                 _cur = gen_dir
                 for _part in ("src",) + pp.parts:
                     _cur = _cur / _part
-                    if _cur.is_symlink():
-                        return path, None, f"symlink in src path rejected: {_part}"
+                    if _is_link(_cur):
+                        return path, None, f"symlink/junction in src path rejected: {_part}"
             key = (entry or {}).get("key")
             if not key or "/" in str(key) or ".." in str(key):
                 return path, None, "missing/unsafe key"
@@ -364,7 +386,7 @@ class PerchanceAPI:
                         budget[0] -= reserve
                         return path, None, f"uploads HTTP {status}"
                 except Exception as e:
-                    budget[0] -= reserve - min(reserve, getattr(e, "received", 0))
+                    budget[0] -= reserve - getattr(e, "received", 0)
                     return path, None, str(e)
                 budget[0] -= reserve - len(content)
             expected = (entry or {}).get("size")
@@ -375,8 +397,25 @@ class PerchanceAPI:
                     "sha256": hashlib.sha256(content).hexdigest()}
             if gen_dir is not None:
                 dest = gen_dir.joinpath("src", *pp.parts)
+                _cur = gen_dir
+                for _part in ("src",) + pp.parts:
+                    _cur = _cur / _part
+                    if _is_link(_cur):
+                        return path, None, f"symlink/junction appeared in src path, write refused: {_part}"
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(content)
+                _cur = gen_dir
+                for _part in ("src",) + pp.parts[:-1]:
+                    _cur = _cur / _part
+                    if _is_link(_cur):
+                        return path, None, f"symlink/junction appeared in src path, write refused: {_part}"
+                import os as _os
+                _flags = _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC
+                _flags |= getattr(_os, "O_NOFOLLOW", 0)
+                _fd = _os.open(dest, _flags, 0o644)
+                try:
+                    _os.write(_fd, content)
+                finally:
+                    _os.close(_fd)
                 info["local"] = str(dest)
             return path, info, None
         for path, info, err in await asyncio.gather(

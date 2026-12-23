@@ -41,7 +41,7 @@ async def failed_download_budget():
         res = await api._pull_src("somegen", Path(td))
         assert res["ok"] is False
         # 6 x 40MB received = 240MB would exceed budget; later reserves shrink
-        assert min(calls) < 50_000_000, calls
+        assert calls == [50_000_000]*4 + [40_000_000], calls
     print(f"failed downloads count received bytes against budget OK caps={calls}")
 
 def redaction():
@@ -51,6 +51,11 @@ def redaction():
                 "requestfailed: https://perchance.org/x#edit:collab=SECRET&y=1"):
         out = s(raw)
         assert "SECRET" not in out and "collab=REDACTED" in out, out
+    for raw in ("https://perchance.org/x#edit:COLLAB=SECRET",
+                "https://perchance.org/x#edit:collab%3DSECRET"):
+        assert "SECRET" not in s(raw), s(raw)
+    class Fake: collab_key = "SECRETKEY"
+    assert "SECRETKEY" not in BrowserSession._redact(Fake(), "bare SECRETKEY here")
     print("collab redaction in URLs and exception strings OK")
 
 async def push_serialized():
@@ -73,6 +78,23 @@ async def push_serialized():
         server._push_all_impl = orig
     assert state["peak"] == 2, state  # same gen serialized, other gen parallel
     print("push_all serialized per generator, parallel across generators OK")
+    state.update(active=0, peak=0)
+    async def fake_undo(name, steps, dry_run):
+        state["active"] += 1
+        state["peak"] = max(state["peak"], state["active"])
+        await asyncio.sleep(0.05)
+        state["active"] -= 1
+        return '{"ok": true}'
+    orig_undo = server._undo_impl
+    server._undo_impl = fake_undo
+    try:
+        await asyncio.gather(server.undo("somegen", dry_run=False),
+                             server.undo("somegen", dry_run=False),
+                             server.undo("othergen", dry_run=False))
+    finally:
+        server._undo_impl = orig_undo
+    assert state["peak"] == 2, state
+    print("undo serialized per generator OK")
 
 def readonly_registration():
     code = ("import asyncio, server;"
@@ -87,9 +109,24 @@ def readonly_registration():
     assert out.stdout.strip() == "23 [] []", out.stdout
     print("read-only registers exactly the 23-tool allowlist OK")
 
+async def gen_dir_symlink_and_dupes():
+    api = PerchanceAPI()
+    async def manifest(name):
+        return {"ok": True, "source": "test",
+                "manifest": {"a.bin": {"key": "k1", "size": 1},
+                             "A.bin": {"key": "k2", "size": 1}}}
+    async def download(url, cap=50_000_000):
+        return 200, b"x"
+    api._fetch_src_manifest, api._download_capped = manifest, download
+    with tempfile.TemporaryDirectory() as td:
+        res = await api._pull_src("somegen", Path(td))
+        assert res["ok"] is False and len(res["errors"]) == 2, res
+    print("case-colliding manifest paths rejected OK")
+
 async def main():
     await symlink_src_rejected()
     await failed_download_budget()
+    await gen_dir_symlink_and_dupes()
     redaction()
     await push_serialized()
     readonly_registration()
