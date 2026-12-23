@@ -7,7 +7,7 @@
 
 **The MCP server for [Perchance.org](https://perchance.org) generators.**
 
-[![CI](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml) [![perch MCP server](https://glama.ai/mcp/servers/perchancestuff/Perchmcp/badges/card.svg)](https://glama.ai/mcp/servers/perchancestuff/Perchmcp) [![PyPI](https://img.shields.io/pypi/v/perch-mcp)](https://pypi.org/project/perch-mcp/) [![Python](https://img.shields.io/pypi/pyversions/perch-mcp)](https://pypi.org/project/perch-mcp/) [![License](https://img.shields.io/github/license/perchancestuff/Perchmcp)](LICENSE) [[GitHub stars](https://img.shields.io/github/stars/perchancestuff/Perchmcp?style=social)](https://github.com/perchancestuff/Perchmcp)
+[![CI](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/perchancestuff/Perchmcp/actions/workflows/ci.yml) [![perch MCP server](https://glama.ai/mcp/servers/perchancestuff/Perchmcp/badges/card.svg)](https://glama.ai/mcp/servers/perchancestuff/Perchmcp) [![PyPI](https://img.shields.io/pypi/v/perch-mcp)](https://pypi.org/project/perch-mcp/) [![Python](https://img.shields.io/badge/python-%3E%3D3.11-blue)](https://pypi.org/project/perch-mcp/) [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/perchancestuff/Perchmcp?style=social)](https://github.com/perchancestuff/Perchmcp) [![Fork](https://img.shields.io/github/forks/perchancestuff/Perchmcp?style=social\&label=Fork)](https://github.com/perchancestuff/Perchmcp/fork)
 
 ![perch demo](assets/demo-live.gif)
 
@@ -261,6 +261,10 @@ perch is created and maintained by **Perchmcp** ([@perchancestuff](https://githu
 Mirrors, forks, and derivative works must keep the `LICENSE` and `NOTICE`
 files and credit the original project by name with a link to
 https://github.com/perchancestuff/Perchmcp
+
+## Fork it
+
+MIT. Fork it, rename it, ship your own version for your own corner of Perchance. If you build something with it, a link back is appreciated but not required. PRs welcome too, especially new endpoint coverage and live-editor robustness.
 
 ## License
 
