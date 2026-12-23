@@ -1112,7 +1112,12 @@ async def type_text(selector: Annotated[str, Field(description='CSS selector for
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def shot(what: Annotated[str, Field(description="What to screenshot: 'editor' page or 'preview' iframe")] = "editor", path: Annotated[str | None, Field(description='File path, relative to the generator src/ or workspace folder')] = None) -> str:
     """Screenshot the live editor page or the preview iframe and save it to a file, returning the path. Requires start. Use snapshot when you need element selectors instead of a picture."""
-    return json.dumps(await SESSION.screenshot(path=path, what=what), ensure_ascii=False, indent=2)
+    try:
+        out = _safe_upload_path(path or f"shots/shot_{time.time_ns()}.png")
+    except ValueError as e:
+        return _err(str(e))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return json.dumps(await SESSION.screenshot(path=str(out), what=what), ensure_ascii=False, indent=2)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -1249,7 +1254,7 @@ async def batch(steps_json: Annotated[str, Field(description='JSON array of UI a
         if action == "viewport":
             return await SESSION.set_viewport(step["width"], step["height"])
         if action == "shot":
-            return await SESSION.screenshot(what=step.get("what", "editor"))
+            out = _safe_upload_path(f"shots/shot_{time.time_ns()}.png"); out.parent.mkdir(parents=True, exist_ok=True); return await SESSION.screenshot(path=str(out), what=step.get("what", "editor"))
         if action == "refresh":
             return await EDITOR.refresh_preview(mode=step.get("mode", "hot"))
         if action == "hover":
@@ -1754,7 +1759,12 @@ async def stale_check(name: Annotated[str, Field(description='Generator name; em
         names = [name] if name else WORKSPACE.list_generators()
         results = []
         for gen_name in names:
-            gen = _gen_dir(gen_name)
+            try:
+                gen = _gen_dir(gen_name)
+            except ValueError:
+                if name: raise
+                results.append({'name': gen_name, 'status': 'invalid-name'})
+                continue
             baseline = {}
             bp = gen / ".perch-baseline.json"
             if bp.is_file():

@@ -159,7 +159,9 @@ class BrowserSession:
                 args = ["--disable-blink-features=AutomationControlled"]
                 if sys_chromium:
                     kwargs["executable_path"] = sys_chromium
-                    args += ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
+                    args += ['--disable-gpu', '--disable-dev-shm-usage']
+                    if os.environ.get('TERMUX_VERSION') or os.path.exists('/data/data/com.termux') or os.environ.get('PERCH_NO_SANDBOX') == '1':
+                        args.append('--no-sandbox')
                 kwargs["args"] = args
             profile = self.workspace / f"profile-{cand}"
             profile.mkdir(parents=True, exist_ok=True)
@@ -572,6 +574,11 @@ class BrowserSession:
         if not self.running:
             return {"ok": False, "error": "No active session"}
         assert self._page
+        from urllib.parse import urlparse
+        _u = urlparse(url)
+        _host = (_u.hostname or '').lower()
+        if _u.scheme != 'https' or not (_host == 'perchance.org' or _host.endswith('.perchance.org')):
+            return {'ok': False, 'error': f'navigate only allows https://perchance.org URLs: {url}'}
         try:
             await self._page.goto(url, wait_until="domcontentloaded", timeout=60_000)
             return {"ok": True, "url": self._page.url}
