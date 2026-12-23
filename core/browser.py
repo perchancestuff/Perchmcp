@@ -50,6 +50,11 @@ class BrowserSession:
     def running(self) -> bool:
         return self._page is not None and not self._page.is_closed()
 
+    @staticmethod
+    def _redact(url):
+        import re as _re
+        return _re.sub(r"collab=[^&#]*", "collab=REDACTED", url or "")
+
     async def start(self, name: str, *, collab_key=None, force=False,
                     width=1500, height=900, headed=None, engine=None):
         """Cloudflare recovery ladder + engine failover matrix."""
@@ -215,7 +220,7 @@ class BrowserSession:
             return {
                 "ok": False,
                 "error": f"Navigation/editor load issue: {e}",
-                "url": url,
+                "url": self._redact(url),
                 "engine": self.engine,
                 "headed": self.headed,
                 "ms": int((time.perf_counter() - t0) * 1000),
@@ -229,7 +234,7 @@ class BrowserSession:
 
         st = await self.status()
         st["ms"] = int((time.perf_counter() - t0) * 1000)
-        st["url"] = url
+        st["url"] = self._redact(url)
         return st
 
     async def _wait_for_editor(self, timeout_ms: int = 45_000) -> None:
@@ -353,7 +358,7 @@ class BrowserSession:
             title = await self._page.title()
             url = self._page.url
             base["title"] = title
-            base["url"] = url
+            base["url"] = self._redact(url)
             # Probe for Cloudflare
             body_snip = ""
             try:
@@ -585,7 +590,7 @@ class BrowserSession:
             return {'ok': False, 'error': f'navigate only allows https://perchance.org URLs: {url}'}
         try:
             await self._page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-            return {"ok": True, "url": self._page.url}
+            return {"ok": True, "url": self._redact(self._page.url)}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 

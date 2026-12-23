@@ -2023,7 +2023,12 @@ async def server_set_code(code: Annotated[str, Field(description='Server-side Ja
     if save:
         out["save"] = await EDITOR.save_live()
         out["refresh"] = await EDITOR.refresh_preview(mode="hot")
-    out["ok"] = bool(out["html"].get("ok"))
+    out["ok"] = all(bool(out[s].get("ok")) for s in
+                    ("model", "html", "save", "refresh") if s in out)
+    if not out["ok"]:
+        out["error"] = "failed stage(s): " + ", ".join(
+            s for s in ("model", "html", "save", "refresh")
+            if s in out and not out[s].get("ok"))
     return json.dumps(out, ensure_ascii=False, indent=2, default=str)
 
 def _server_socket_js(body: str) -> str:

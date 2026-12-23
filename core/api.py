@@ -255,10 +255,26 @@ class PerchanceAPI:
 
             model_path = gen_dir / "main.pjs"
             output_path = gen_dir / "index.html"
-            for _path, _text in ((model_path, model), (output_path, output)):
-                _tmp = _path.with_suffix(_path.suffix + ".tmp")
-                _tmp.write_text(_text, encoding="utf-8")
-                _tmp.replace(_path)
+            _panes = ((model_path, model), (output_path, output))
+            _orig = {p: (p.read_bytes() if p.is_file() else None) for p, _ in _panes}
+            try:
+                for _path, _text in _panes:
+                    _path.with_suffix(_path.suffix + ".tmp").write_text(_text, encoding="utf-8")
+                for _path, _text in _panes:
+                    _path.with_suffix(_path.suffix + ".tmp").replace(_path)
+            except Exception as e:
+                for _path, _old in _orig.items():
+                    try:
+                        if _old is None:
+                            _path.unlink(missing_ok=True)
+                        else:
+                            _path.write_bytes(_old)
+                        _path.with_suffix(_path.suffix + ".tmp").unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                result["ok"] = False
+                result["error"] = f"pane write failed, rolled back: {e}"
+                return result
 
             result["files"] = {
                 "model": str(model_path),
@@ -269,6 +285,10 @@ class PerchanceAPI:
             gen_dir = workspace / name
             result["src"] = await self._pull_src(
                 name, gen_dir if write_files else None)
+            if not result["src"].get("ok"):
+                result["ok"] = False
+                result["partial"] = True
+                result["error"] = "panes pulled but src incomplete; baseline not updated"
         return result
 
     async def _pull_src(self, name: str, gen_dir: Path | None) -> dict[str, Any]:
@@ -292,6 +312,7 @@ class PerchanceAPI:
             try: key_cache = _json.loads(cache_path.read_text())
             except Exception: key_cache = {}
         sem = asyncio.Semaphore(16)
+        budget = [0]  # reserved actual bytes, cap 200MB
         async def one(path, entry):
             pp = PurePosixPath(path)
             if pp.is_absolute() or ".." in pp.parts or chr(92) in path or not pp.parts:
@@ -307,13 +328,23 @@ class PerchanceAPI:
                                   "size_verified": True, "skipped": True,
                                   "local": str(dest0)}, None
             async with sem:
+                reserve = min(50_000_000, 200_000_000 - budget[0])
+                if reserve <= 0:
+                    return path, None, "aggregate 200MB src download cap reached"
+                budget[0] += reserve
                 try:
-                    status, content = await self._download_capped(f"https://user.uploads.dev/file/{key}")
+                    status, content = await self._download_capped(
+                        f"https://user.uploads.dev/file/{key}", cap=reserve)
                     if status != 200:
+                        budget[0] -= reserve
                         return path, None, f"uploads HTTP {status}"
                 except Exception as e:
+                    budget[0] -= reserve
                     return path, None, str(e)
+                budget[0] -= reserve - len(content)
             expected = (entry or {}).get("size")
+            if expected is not None and len(content) != int(expected):
+                return path, None, f"size mismatch: manifest {expected}, got {len(content)}"
             info = {"key": key, "size": len(content),
                     "size_verified": expected is None or len(content) == int(expected),
                     "sha256": hashlib.sha256(content).hexdigest()}
