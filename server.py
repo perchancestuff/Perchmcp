@@ -1112,8 +1112,13 @@ async def snapshot(frame: Annotated[str, Field(description="Where to run: 'page'
                       ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
-async def press(key: Annotated[str, Field(description='kv-plugin key inside the folder; for press, the key name (Enter, Tab, Escape)')], selector: Annotated[str | None, Field(description='CSS selector for the target element in the live page')] = None) -> str:
-    """Press a key (Enter, Tab, Escape, ArrowDown, ...) optionally focusing selector first."""
+async def press(key: Annotated[str, Field(description='Key or shortcut to press, e.g. Enter, Tab, Escape, ArrowDown, Control+A')], selector: Annotated[str | None, Field(description='CSS selector for the target element in the live page')] = None) -> str:
+    """Press a keyboard key or shortcut (Enter, Escape, Tab, arrows, Ctrl+A, etc.) in the live editor page.
+
+    Use this for keyboard input only. Use click instead to press buttons or place the cursor with the mouse, hover to reveal hover-only UI, and eval_js only when no dedicated tool can do the job, such as reading or changing DOM state directly. Do not use press to type long text into a field when a fill or type tool applies.
+
+    If selector is given, that element is focused first and receives the key. If selector is omitted, the key is dispatched to whatever element currently has focus, or to the page itself if nothing is focused, so click or focus the target first when the destination matters.
+    """
     return json.dumps(await SESSION.press(key, selector=selector), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
