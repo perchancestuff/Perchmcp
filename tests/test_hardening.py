@@ -126,7 +126,7 @@ async def gen_dir_symlink_and_dupes():
 
 async def draft_dirty_gate():
     import json, server
-    server._DRAFT_DIRTY["g"] = "test partial"
+    server._DRAFT_DIRTY["g"] = {"src": "test partial"}
     server.SESSION.generator_name = "g"
     r = json.loads(await server.save_live())
     assert r["ok"] is False and r.get("draft_dirty"), r
@@ -153,3 +153,18 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+def test_component_dirty_clear():
+    import server
+    server._DRAFT_DIRTY.clear()
+    server._mark_dirty("g", "src", "s"); server._mark_dirty("g", "panes", "p")
+    server._clear_dirty("g", {"src"})
+    assert server._DRAFT_DIRTY == {"g": {"panes": "p"}}
+    server._clear_dirty("g", {"panes"})
+    assert server._DRAFT_DIRTY == {}
+
+def test_redact_dict_keys():
+    from core.browser import BrowserSession
+    b = BrowserSession.__new__(BrowserSession)
+    out = b._redact_obj({"https://perchance.org/x?collab=SECRET123": {"a": 1}})
+    assert "SECRET123" not in str(out)

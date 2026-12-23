@@ -65,7 +65,7 @@ class BrowserSession:
 
     def _redact_obj(self, obj):
         if isinstance(obj, str): return self._redact(obj)
-        if isinstance(obj, dict): return {k: self._redact_obj(v) for k, v in obj.items()}
+        if isinstance(obj, dict): return {(self._redact(k) if isinstance(k, str) else k): self._redact_obj(v) for k, v in obj.items()}
         if isinstance(obj, (list, tuple)): return [self._redact_obj(v) for v in obj]
         return obj
 

@@ -109,7 +109,30 @@ _PUSH_LOCKS: dict = {}
 def _push_lock(name: str):
     return _PUSH_LOCKS.setdefault(name, asyncio.Lock())
 
-_DRAFT_DIRTY: dict = {}
+_DRAFT_DIRTY: dict = {}  # name -> {component: reason}; component in {"src", "panes"}
+
+def _mark_dirty(name, comp, reason):
+    _DRAFT_DIRTY.setdefault(name, {})[comp] = reason
+
+def _dirty_msg(name):
+    return "; ".join(f"{c}: {r}" for c, r in sorted(_DRAFT_DIRTY.get(name, {}).items()))
+
+def _clear_dirty(name, comps=None):
+    if comps is None:
+        _DRAFT_DIRTY.pop(name, None); return
+    d = _DRAFT_DIRTY.get(name, {})
+    for c in comps: d.pop(c, None)
+    if not d: _DRAFT_DIRTY.pop(name, None)
+
+def _serialize_live(fn):
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        _n = SESSION.generator_name
+        if not isinstance(_n, str) or not _n:
+            return await fn(*args, **kwargs)
+        async with _push_lock(_n):
+            return await fn(*args, **kwargs)
+    return wrapper
 
 def _serialize_workspace(fn):
     @functools.wraps(fn)
@@ -307,6 +330,7 @@ async def read_local(name: Annotated[str, Field(description='Generator name, the
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_workspace
 async def outline(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model", limit: Annotated[int, Field(description='Maximum number of lines or items to return')] = 200) -> str:
     """
     DSL-aware outline of lists/imports in main.pjs (or raw structure for HTML).
@@ -333,6 +357,7 @@ async def outline(name: Annotated[str, Field(description='Generator name, the <n
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_workspace
 async def analyze_lists(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """Analyze main.pjs list structure: empty lists, item weights, undefined [references], and duplicate names. Read-only, auto-pulls the generator if not in the workspace. Use outline for a quick map, find_list for one list's contents."""
     try:
@@ -347,6 +372,7 @@ async def analyze_lists(name: Annotated[str, Field(description='Generator name, 
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_workspace
 async def audit_age_gate(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """Audit a generator's 18+ age gate: runs first, explicit confirm, stored attestation, leave path, fail-closed, tamper re-check, expiry, clean $meta, content not embedded in source. Follows gate-named imports and audits their source too. Read-only, auto-pulls if missing. A client-side gate is a self-declaration barrier, not age verification; use analyze_lists for list structure instead."""
     try:
@@ -367,6 +393,7 @@ async def audit_age_gate(name: Annotated[str, Field(description='Generator name,
         return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_workspace
 async def audit_publish(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """Pre-publish checklist for a generator: $meta title/description/tags/image, TODO markers, console.log, hardcoded secrets, and an age gate if adult signals are present. Read-only, auto-pulls if missing, follows gate-named imports. Use before sharing publicly; audit_age_gate for the deep gate check, analyze_lists for list structure."""
     try:
@@ -406,6 +433,7 @@ async def fork_generator(source: Annotated[str, Field(description='Existing gene
         return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_workspace
 async def snapshot_generator(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], label: Annotated[str, Field(description='Label for this snapshot, e.g. before-redesign')] = "manual") -> str:
     """Take an explicit labeled local snapshot of a generator's workspace panes now, kept with automatic pre-push snapshots (newest 20). Restore with undo, list with history. Use before risky edits. Not history (lists only); not undo (restores)."""
     try:
@@ -417,6 +445,7 @@ async def snapshot_generator(name: Annotated[str, Field(description='Generator n
         return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_workspace
 async def grep_source(
     name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
     pattern: Annotated[str, Field(description='Regex pattern to search for')],
@@ -438,6 +467,7 @@ async def grep_source(
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_workspace
 async def find_list(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], list_name: Annotated[str, Field(description='Name of a list defined in main.pjs')]) -> str:
     """Return the line range and items of one named list in main.pjs from the local workspace, auto-pulling the generator first if missing. Read-only. Use outline to see all lists, grep_source to search raw text, edit_list to change the items."""
     try:
@@ -617,7 +647,7 @@ async def start(
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def status() -> str:
     """Report live session state: whether the browser is running, which generator is open, and Cloudflare probe result. Read-only, safe to call anytime. Call start if nothing is running."""
-    return json.dumps(await SESSION.status(), ensure_ascii=False, indent=2, default=str)
+    return json.dumps(SESSION._redact_obj(await SESSION.status()), ensure_ascii=False, indent=2, default=str)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
@@ -645,12 +675,14 @@ async def read_live(pane: Annotated[str, Field(description="Editor pane: 'model'
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+@_serialize_live
 async def write_live(pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], content: Annotated[str, Field(description='Full text content to write; use content_b64 instead for binary')]) -> str:
     """Replace the entire content of a live editor pane and mirror it to the workspace, verified by exact read-back. Destructive: everything currently in the pane is overwritten. Prefer patch_live for small edits; call save_live afterwards to persist server-side. Live editor pane, mirrored to workspace. Not write_local, which touches disk only and needs push_all to go live."""
     return json.dumps(await EDITOR.write_live_pane(pane, content), ensure_ascii=False, indent=2)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+@_serialize_live
 async def copy_lines(start_line: Annotated[int, Field(description='First line to copy, 1-indexed inclusive')], end_line: Annotated[int | None, Field(description='Last line to copy, 1-indexed inclusive; omit for one line')] = None,
                      from_pane: Annotated[str, Field(description="Source pane: 'model' or 'output'")] = "model", to_pane: Annotated[str, Field(description="Destination pane: 'model' or 'output'")] = "output",
                      after_line: Annotated[int | None, Field(description='Insert after this 1-indexed line; omit to append at end')] = None) -> str:
@@ -709,16 +741,28 @@ async def read_src_live(path: Annotated[str, Field(description='File path, relat
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+@_serialize_live
 async def write_src_live(path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
-                         content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False) -> str:
+                         content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False, force: Annotated[bool, Field(description='Save even if draft is dirty from a failed push, accepting it as-is')] = False) -> str:
     """Write src/ file in live session, verified by sha256 read-back. save=True does a real generator save (draft + app.saveGenerator) and verifies clean."""
-    return json.dumps(await EDITOR.write_src_live(path, content, content_b64, save=save),
+    _g = SESSION.generator_name
+    if save and _g in _DRAFT_DIRTY and not force:
+        return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or pass force=true here to accept the draft as-is.", draft_dirty=True)
+    _r = await EDITOR.write_src_live(path, content, content_b64, save=save)
+    if save and _r.get("ok") and force: _clear_dirty(_g)
+    return json.dumps(SESSION._redact_obj(_r),
                       ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
-async def delete_src_live(path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False) -> str:
+@_serialize_live
+async def delete_src_live(path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False, force: Annotated[bool, Field(description='Save even if draft is dirty from a failed push, accepting it as-is')] = False) -> str:
     """Delete a src/ file in the live session and verify it is gone from the file list. Destructive and not undoable; set save to also persist server-side. Use list_src_live first to confirm the exact path."""
-    return json.dumps(await EDITOR.delete_src_live(path, save=save), ensure_ascii=False, indent=2)
+    _g = SESSION.generator_name
+    if save and _g in _DRAFT_DIRTY and not force:
+        return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or pass force=true here to accept the draft as-is.", draft_dirty=True)
+    _r = await EDITOR.delete_src_live(path, save=save)
+    if save and _r.get("ok") and force: _clear_dirty(_g)
+    return json.dumps(SESSION._redact_obj(_r), ensure_ascii=False, indent=2)
 
 
 
@@ -825,9 +869,13 @@ async def move_src(name: Annotated[str, Field(description='Generator name, the <
         return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+@_serialize_live
 async def move_src_live(old_path: Annotated[str, Field(description='Current file path to rename/move from')], new_path: Annotated[str, Field(description='Destination file path to rename/move to')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False,
-                        overwrite: Annotated[bool, Field(description='Overwrite the destination if it already exists')] = False) -> str:
+                        overwrite: Annotated[bool, Field(description='Overwrite the destination if it already exists')] = False, force: Annotated[bool, Field(description='Save even if draft is dirty from a failed push, accepting it as-is')] = False) -> str:
     """Rename/move a src/ file in the live session: read, write new (sha-verified), delete old. Live session src/ rename. Not move_src, which renames only the local copy."""
+    _g = SESSION.generator_name
+    if save and _g in _DRAFT_DIRTY and not force:
+        return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or pass force=true here to accept the draft as-is.", draft_dirty=True)
     if old_path == new_path:
         return _err("old_path and new_path are the same")
     listing = await EDITOR.list_src_live()
@@ -849,6 +897,7 @@ async def move_src_live(old_path: Annotated[str, Field(description='Current file
         return _err("sha256 mismatch after write, old file kept",
                     expected=data.get("sha256"), actual=check.get("sha256"))
     deleted = await EDITOR.delete_src_live(old_path, save=save)
+    if save and deleted.get("ok") and force: _clear_dirty(_g)
     return json.dumps({"ok": bool(deleted.get("ok")), "from": old_path,
                        "to": new_path, "sha256": data.get("sha256"),
                        "size": data.get("size"), "deleted": deleted},
@@ -857,11 +906,11 @@ async def move_src_live(old_path: Annotated[str, Field(description='Current file
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def push_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True, force: Annotated[bool, Field(description='Reconcile a dirty draft left by a failed push')] = False) -> str:
     """Sync local src/ up to the generator. Serialized per generator; see push_all for panes+src in one plan."""
-    if not dry_run and name in _DRAFT_DIRTY and not force:
-        return _err(f"Draft for '{name}' is dirty ({_DRAFT_DIRTY[name]}); a failed push may have partially applied. Reconcile with force=true after diff_src/pull, or save_live force=true to accept the draft as-is.", draft_dirty=True)
     if dry_run:
         return await _push_src_impl(name, dry_run, delete, save)
     async with _push_lock(name):
+        if name in _DRAFT_DIRTY and not force:
+            return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff_src/pull, or save_live force=true to accept the draft as-is. A src-only push does not clear a panes-dirty flag.", draft_dirty=True)
         return await _push_src_impl(name, dry_run, delete, save)
 
 async def _push_src_impl(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True) -> str:
@@ -930,7 +979,7 @@ async def _push_src_impl(name: Annotated[str, Field(description='Generator name,
         results[path] = await EDITOR.delete_src_live(path, save=False)
     failed = {k: v for k, v in results.items() if not v.get("ok")}
     if failed:
-        _DRAFT_DIRTY[name] = "partial src write/delete batch"
+        _mark_dirty(name, "src", "partial src write/delete batch")
         return _err("Some src writes/deletes failed; NOT saved. Draft is dirty: save_live blocked until a reconciling push (force=true) succeeds.", partially_applied=True, draft_dirty=True,
                     plan=plan, failed=failed, results=results)
     if not save:
@@ -940,9 +989,9 @@ async def _push_src_impl(name: Annotated[str, Field(description='Generator name,
                    note="Src written to draft only; caller must save_live.")
     save_res = await EDITOR.save_live()
     if not save_res.get("ok"):
-        _DRAFT_DIRTY[name] = "save failed after src writes"
+        _mark_dirty(name, "src", "save failed after src writes")
         return _err("save_live failed after src writes. Draft is dirty: save_live blocked until a reconciling push (force=true) succeeds.", partially_applied=True, draft_dirty=True, plan=plan,
-                    results=results, save=save_res)
+                    results=results, save=SESSION._redact_obj(save_res))
     after = await API.list_src(name)
     after_files = after.get("files") or {}
     expected = set(local) | set(skipped_deletes)
@@ -951,13 +1000,13 @@ async def _push_src_impl(name: Annotated[str, Field(description='Generator name,
         for k in local)
     _payload = dict(name=name, dry_run=False, applied=True, plan=plan,
                     skipped_deletes=skipped_deletes, results=results,
-                    save=save_res, manifest_after=after,
+                    save=SESSION._redact_obj(save_res), manifest_after=after,
                     verified=bool(verified))
     if not verified:
-        _DRAFT_DIRTY[name] = "src push verification failed"
+        _mark_dirty(name, "src", "src push verification failed")
         return _err("Src push applied and saved but verification failed; "
                     "re-pull or diff_src before pushing again.", **_payload)
-    _DRAFT_DIRTY.pop(name, None)
+    _clear_dirty(name, {"src"})
     return _ok(**_payload)
 
 
@@ -984,11 +1033,11 @@ async def diff_src(name: Annotated[str, Field(description='Generator name, the <
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False, panes_only: Annotated[bool, Field(description='Push panes only, leave remote src/ untouched (used by undo)')] = False) -> str:
     """Sync panes + src/ from workspace to generator in one reviewed plan, serialized per generator so concurrent pushes cannot interleave. dry_run=true (default) only reports; applying needs a live session on this generator, refuses on baseline divergence unless force=true, deletes remote src only with delete=true, and ok=false if post-save verification fails."""
-    if not dry_run and name in _DRAFT_DIRTY and not force:
-        return _err(f"Draft for '{name}' is dirty ({_DRAFT_DIRTY[name]}); a failed push may have partially applied. Reconcile with force=true after diff/pull, or save_live force=true to accept the draft as-is.", draft_dirty=True)
     if dry_run:
         return await _push_all_impl(name, dry_run, delete, force, panes_only)
     async with _push_lock(name):
+        if name in _DRAFT_DIRTY and not force:
+            return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff/pull, or save_live force=true to accept the draft as-is. A panes_only push does not clear a src-dirty flag.", draft_dirty=True)
         return await _push_all_impl(name, dry_run, delete, force, panes_only)
 
 async def _push_all_impl(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False, panes_only: Annotated[bool, Field(description='Push panes only, leave remote src/ untouched (used by undo)')] = False) -> str:
@@ -1097,21 +1146,21 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
                                         save=False)) if src_work else {
         "ok": True, "applied": False}
     if not src_res.get("ok"):
-        _DRAFT_DIRTY[name] = "push_src failed inside push_all"
+        _mark_dirty(name, "src", "push_src failed inside push_all")
         return _err("push_src failed; panes not written, NOT saved. Src draft may be partially applied; save_live blocked until a reconciling push (force=true) succeeds.", partially_applied=True, draft_dirty=True,
                     plan=plan, src=src_res)
     pane_results = {}
     for pane in changed_panes:
         pane_results[pane] = await EDITOR.write_live_pane(pane, local_panes[pane])
         if not pane_results[pane].get("ok"):
-            _DRAFT_DIRTY[name] = f"pane write failed: {pane}"
+            _mark_dirty(name, "panes", f"pane write failed: {pane}"); _mark_dirty(name, "src", "src stage applied before pane failure") if src_work else None
             return _err(f"write_live failed for pane '{pane}'; NOT saved. Draft may be partially applied; save_live blocked until a reconciling push (force=true) succeeds.", partially_applied=True, draft_dirty=True,
                         plan=plan, pane_results=pane_results, src=src_res)
     save_res = await EDITOR.save_live()
     if not save_res.get("ok"):
-        _DRAFT_DIRTY[name] = "save failed after src/pane writes"
+        _mark_dirty(name, "panes", "save failed after src/pane writes"); _mark_dirty(name, "src", "save failed after src/pane writes") if src_work else None
         return _err("save_live failed after src/pane writes. Draft is dirty; save_live blocked until a reconciling push (force=true) succeeds.", partially_applied=True, draft_dirty=True, plan=plan,
-                    pane_results=pane_results, src=src_res, save=save_res)
+                    pane_results=pane_results, src=src_res, save=SESSION._redact_obj(save_res))
     verified_panes = False
     for _attempt in range(8):  # pane endpoints can lag a save by seconds
         after = await API.fetch_generator(name)
@@ -1160,16 +1209,16 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
     _verified = bool(verified_panes and verified_src)
     _payload = dict(name=name, dry_run=False, applied=True, plan=plan,
                     baseline_files=baseline_files,
-                    pane_results=pane_results, src=src_res, save=save_res,
+                    pane_results=pane_results, src=src_res, save=SESSION._redact_obj(save_res),
                     verified_panes=verified_panes, verified_src=verified_src,
                     verified=_verified, history_snapshot=snap["id"],
                     note="undo restores the pre-push state")
     if not _verified:
-        _DRAFT_DIRTY[name] = "push_all verification failed"
+        _mark_dirty(name, "panes", "push_all verification failed"); _mark_dirty(name, "src", "push_all verification failed") if not panes_only else None
         return _err("Push applied and saved but verification failed; "
                     "baseline not advanced. Re-pull or diff before pushing again.",
                     **_payload)
-    _DRAFT_DIRTY.pop(name, None)
+    _clear_dirty(name, {"panes"} if panes_only else None)
     return _ok(**_payload)
 
 
@@ -1244,13 +1293,17 @@ async def save_live(force: Annotated[bool, Field(description='Save even if draft
     """Save generator server-side (owned/collab only, profile must be logged in).
     Chooses a draft if needed, calls app.saveGenerator(), verifies saved+not dirty. Saves live editor server-side. Not push_all, which uploads workspace files; unsaved workspace edits are not included."""
     _g = SESSION.generator_name
-    if _g in _DRAFT_DIRTY and not force:
-        return _err(f"Draft for '{_g}' is dirty ({_DRAFT_DIRTY[_g]}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or save_live force=true to accept the draft as-is.", draft_dirty=True)
-    _r = await EDITOR.save_live()
-    if _r.get("ok"): _DRAFT_DIRTY.pop(_g, None)
-    return json.dumps(SESSION._redact_obj(_r), ensure_ascii=False, indent=2)
+    if not isinstance(_g, str) or not _g:
+        return json.dumps(SESSION._redact_obj(await EDITOR.save_live()), ensure_ascii=False, indent=2)
+    async with _push_lock(_g):
+        if _g in _DRAFT_DIRTY and not force:
+            return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or save_live force=true to accept the draft as-is.", draft_dirty=True)
+        _r = await EDITOR.save_live()
+        if _r.get("ok"): _clear_dirty(_g)
+        return json.dumps(SESSION._redact_obj(_r), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+@_serialize_live
 async def patch_live(
     pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")],
     old_string: Annotated[str, Field(description='Exact existing text to find; must match uniquely unless replace_all')],
@@ -1325,7 +1378,7 @@ async def snapshot(frame: Annotated[str, Field(description="Where to run: 'page'
     selectors you can pass to click/type_text/press.
     frame: page | preview
      Element list for clicking, no image. Not shot, which returns a screenshot file."""
-    return json.dumps(await SESSION.snapshot(frame=frame, limit=limit),
+    return json.dumps(SESSION._redact_obj(await SESSION.snapshot(frame=frame, limit=limit)),
                       ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
@@ -2108,7 +2161,8 @@ async def upload_public(
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
-async def server_set_code(code: Annotated[str, Field(description='Server-side JavaScript code for the server-plugin block')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True) -> str:
+@_serialize_live
+async def server_set_code(code: Annotated[str, Field(description='Server-side JavaScript code for the server-plugin block')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True, force: Annotated[bool, Field(description='Save even if draft is dirty from a failed push, accepting it as-is')] = False) -> str:
     """
     server-plugin: set the generator's server code (the
     <script type="text/x-server-plugin"> block in the HTML pane), adding the
@@ -2127,6 +2181,9 @@ async def server_set_code(code: Annotated[str, Field(description='Server-side Ja
     """
     if not SESSION.running:
         return _err("No live session. Call start first.")
+    _g = SESSION.generator_name
+    if save and _g in _DRAFT_DIRTY and not force:
+        return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or pass force=true here to accept the draft as-is.", draft_dirty=True)
     model = await EDITOR.read_live_pane("model")
     html = await EDITOR.read_live_pane("html")
     if not model.get("ok") or not html.get("ok"):
@@ -2148,6 +2205,7 @@ async def server_set_code(code: Annotated[str, Field(description='Server-side Ja
     out["html"] = await EDITOR.write_live_pane("html", text)
     if save:
         out["save"] = await EDITOR.save_live()
+        if out["save"].get("ok") and force: _clear_dirty(_g)
         out["refresh"] = await EDITOR.refresh_preview(mode="hot")
     out["ok"] = all(bool(out[s].get("ok")) for s in
                     ("model", "html", "save", "refresh") if s in out)
@@ -2155,7 +2213,7 @@ async def server_set_code(code: Annotated[str, Field(description='Server-side Ja
         out["error"] = "failed stage(s): " + ", ".join(
             s for s in ("model", "html", "save", "refresh")
             if s in out and not out[s].get("ok"))
-    return json.dumps(out, ensure_ascii=False, indent=2, default=str)
+    return json.dumps(SESSION._redact_obj(out), ensure_ascii=False, indent=2, default=str)
 
 def _server_socket_js(body: str) -> str:
     return f"""async () => {{
