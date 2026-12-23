@@ -1706,13 +1706,13 @@ async def check_ownership(name: Annotated[str, Field(description='Generator name
         const gen = {json.dumps(name)} || window.generatorName;
         if (!user.email || !user.sessionToken)
             return {{ok:false, error:'Not signed in in this browser session', generator:gen,
-                     userOwnsThisGenerator: window.userOwnsThisGenerator ?? null}};
+                     owns_open_generator: window.userOwnsThisGenerator ?? null}};
         const r = await fetch('/api/checkGeneratorOwnership', {{method:'POST',
             headers:{{'Content-Type':'application/json'}},
             body: JSON.stringify({{email:user.email, sessionToken:user.sessionToken, generatorName:gen}})}});
         const data = await r.json().catch(() => ({{}}));
         return {{ok:true, generator:gen, account_email:user.email,
-                 userOwnsThisGenerator: window.userOwnsThisGenerator ?? null, response:data}};
+                 owns_open_generator: window.userOwnsThisGenerator ?? null, response:data}};
     }}"""
     result = await SESSION.evaluate(js, frame="page")
     if isinstance(result, dict) and isinstance(result.get("result"), dict):
