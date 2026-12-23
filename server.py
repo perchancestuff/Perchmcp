@@ -1631,11 +1631,14 @@ async def dynamic_import(name: Annotated[str, Field(description='Generator name,
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def generator_stats(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
-    """Public stats for one generator, browser-free: view count, last edit time, $meta title/description/tags/image, publicId. No live session or plugin import needed. Use to check if a generator exists, how active it is, or whether remote changed since pull. Not recent_generators (the recently-updated feed); not workspace_status (local disk state)."""
+    """Public stats for one generator, browser-free: view count, last edit time, $meta title/description/tags/image, publicId, imports/dependencies, is_private, collab_edit_enabled, save_count, src_files. No live session or plugin import needed. Use to check if a generator exists, how active it is, or whether remote changed since pull. Not recent_generators (the recently-updated feed); not workspace_status (local disk state)."""
     try:
         data = await API.generator_stats(name)
         if not data.get("ok"):
             return _err(data.get("error") or "not found", name=name)
+        meta = await API.page_data_meta(name)
+        if meta.get("ok"):
+            data.update({k: v for k, v in meta.items() if k != "ok"})
         return json.dumps(data, ensure_ascii=False, indent=2)
     except Exception as e:
         return _err(str(e))

@@ -17,6 +17,11 @@ Stable public endpoints (documented in platform plugins):
 - GET /api/getCommunityData -> community forum post titles
 - GET /api/getDynamicMetaData?__generatorName=NAME&... -> rendered dynamic $meta
 - POST /api/checkGeneratorOwnership {email, sessionToken, generatorName} (in-page only)
+- POST /api/getGeneratorPageData {generatorName} -> authoritative record + dependencies
+- GET /api/generatorAppManifest?name=NAME -> PWA manifest (not used)
+- Audited, not used: alc/ce/count/cv/ss/aiAgent clientLog (analytics/ad infra),
+  getAccessCodeForAdPoweredStuff + serverPluginDevGrant (internal auth plumbing),
+  clearCacheIfGeneratorOrImportsHaveBeenUpdated (cache check, returns bool)
 - GET /api/getGeneratorHtml?generatorName=NAME
       → HTML panel (output / index.html)
 """
@@ -439,3 +444,20 @@ class PerchanceAPI:
         if not data.get("success"):
             return {"ok": False, "name": name, "error": "no dynamic meta for this generator/params"}
         return {"ok": True, "name": name, **{k: v for k, v in data.items() if k != "success"}}
+
+    async def page_data_meta(self, name: str) -> dict[str, Any]:
+        """POST /api/getGeneratorPageData -> authoritative generator record; meta fields only here."""
+        client = await self._get_client()
+        r = await client.post(f"{BASE}/api/getGeneratorPageData", json={"generatorName": name})
+        if r.status_code != 200:
+            return {"ok": False, "name": name, "error": f"HTTP {r.status_code}"}
+        data = r.json()
+        g = data.get("generator") or {}
+        if data.get("status") != "success" or not g:
+            return {"ok": False, "name": name, "error": data.get("status") or "not found"}
+        return {"ok": True, "id": g.get("id"), "imports": g.get("imports") or [],
+                "is_private": g.get("isPrivate"), "collab_edit_enabled": g.get("collabEditModeIsEnabled"),
+                "save_count": g.get("saveCount"), "rename_revision": g.get("renameRevision"),
+                "editor_payload_revision": g.get("editorPayloadRevision"),
+                "src_files": sorted((g.get("srcManifest") or {}).keys()),
+                "dependencies": [d.get("name") for d in data.get("dependencies") or []]}
