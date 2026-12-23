@@ -160,8 +160,10 @@ class BrowserSession:
                 if sys_chromium:
                     kwargs["executable_path"] = sys_chromium
                     args += ['--disable-gpu', '--disable-dev-shm-usage']
-                    if os.environ.get('TERMUX_VERSION') or os.path.exists('/data/data/com.termux') or os.environ.get('PERCH_NO_SANDBOX') == '1':
+                    no_sandbox = bool(os.environ.get('TERMUX_VERSION') or os.path.exists('/data/data/com.termux') or os.environ.get('PERCH_NO_SANDBOX') == '1')
+                    if no_sandbox:
                         args.append('--no-sandbox')
+                    kwargs['chromium_sandbox'] = not no_sandbox
                 kwargs["args"] = args
             profile = self.workspace / f"profile-{cand}"
             profile.mkdir(parents=True, exist_ok=True)
@@ -574,6 +576,8 @@ class BrowserSession:
         if not self.running:
             return {"ok": False, "error": "No active session"}
         assert self._page
+        if '\\' in url:
+            return {'ok': False, 'error': 'backslashes are not allowed in URLs'}
         from urllib.parse import urlparse
         _u = urlparse(url)
         _host = (_u.hostname or '').lower()

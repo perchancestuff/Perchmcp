@@ -1479,6 +1479,8 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def delete_upload(deletion_url: Annotated[str, Field(description='Deletion URL returned when the file was uploaded')]) -> str:
     """Delete a Perchance upload via its deletion_url (within 3 days of upload)."""
+    if '\\' in deletion_url:
+        return _err('backslashes are not allowed in URLs')
     from urllib.parse import urlparse
     _u = urlparse(deletion_url)
     _host = (_u.hostname or "").lower()
