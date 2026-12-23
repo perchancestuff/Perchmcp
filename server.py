@@ -1523,7 +1523,7 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
                 if _u.scheme != "https" or not (_host == "perchance.org" or _host.endswith(".perchance.org") or _host == "uploads.dev" or _host.endswith(".uploads.dev")):
                     raise ValueError(f"readback URL host not allowed: {_host}")
                 req = urllib.request.Request(out["url"], headers={"User-Agent": "perch-mcp"})
-                with urllib.request.urlopen(req, timeout=60) as resp:
+                with _open_no_redirect(req, timeout=60) as resp:
                     back = resp.read(50_000_001)
                 out["verified"] = hashlib.sha256(back).hexdigest() == sha
                 out["readback_bytes"] = len(back)
@@ -1532,6 +1532,13 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
                 out["verify_error"] = str(e)
         return json.dumps(out, ensure_ascii=False, indent=2)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+def _open_no_redirect(req_or_url, timeout):
+    import urllib.request
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    return urllib.request.build_opener(_NoRedirect).open(req_or_url, timeout=timeout)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def delete_upload(deletion_url: Annotated[str, Field(description='Deletion URL returned when the file was uploaded')]) -> str:
@@ -1556,7 +1563,7 @@ async def delete_upload(deletion_url: Annotated[str, Field(description='Deletion
         return json.dumps(result, ensure_ascii=False, indent=2, default=str)
     import urllib.request
     try:
-        with urllib.request.urlopen(deletion_url, timeout=30) as resp:
+        with _open_no_redirect(deletion_url, timeout=30) as resp:
             body = json.loads(resp.read().decode() or "{}")
         return json.dumps({"ok": bool(body.get("success")), "body": body}, indent=2)
     except Exception as e:

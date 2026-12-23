@@ -16,7 +16,7 @@ Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync
 
 ## Prerequisites
 
-- Python 3.11+, deps from `requirements.txt` (mcp pinned ==1.30.0, do not upgrade to v2)
+- Python 3.11+, deps from `requirements.txt` (mcp >=1.30,<2 (tested on 1.30.0; v2 not supported))
 - `playwright install firefox` for live tools (Termux: system Chromium, see README)
 - `pane`: `model` = main.pjs (lists DSL, **not** JS) | `output` = index.html
 - Collab keys are credentials: never commit, log, or echo them

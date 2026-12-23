@@ -15,7 +15,7 @@ async def upload_public(data: bytes, filename: str, expiry: str = "24h") -> dict
     if len(data) > MAX_BYTES:
         raise ValueError(f"{len(data)} bytes exceeds Litterbox 200MB cap")
     filename = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name) or "file.bin"
-    async with httpx.AsyncClient(timeout=120, follow_redirects=True) as c:
+    async with httpx.AsyncClient(timeout=120, follow_redirects=False) as c:
         r = await c.post(ENDPOINT,
             data={"reqtype": "fileupload", "time": expiry},
             files={"fileToUpload": (filename, data)})

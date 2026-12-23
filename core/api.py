@@ -58,9 +58,55 @@ class PerchanceAPI:
                     "Accept": "application/json, text/plain, text/html, */*",
                     "Referer": "https://perchance.org/",
                 },
-                follow_redirects=True,
+                follow_redirects=False,
             )
         return self._client
+
+    @staticmethod
+    def _allowed_url(url: str) -> bool:
+        from urllib.parse import urlparse
+        u = urlparse(url); host = (u.hostname or "").lower()
+        return u.scheme == "https" and (host == "perchance.org" or host.endswith(".perchance.org")
+                                        or host == "uploads.dev" or host.endswith(".uploads.dev"))
+
+    async def _send(self, method: str, url: str, **kw):
+        """Request with manual redirects; every hop must stay on allowed hosts."""
+        from urllib.parse import urljoin
+        client = await self._get_client()
+        for _ in range(6):
+            if not self._allowed_url(url):
+                raise ValueError(f"URL host not allowed: {url[:120]}")
+            r = await client.request(method, url, **kw)
+            loc = r.headers.get("location")
+            if r.status_code in (301, 302, 303, 307, 308) and loc:
+                url = urljoin(url, loc)
+                if r.status_code == 303 or (r.status_code in (301, 302) and method == "POST"):
+                    method = "GET"; kw = {k: v for k, v in kw.items() if k in ("params", "headers")}
+                continue
+            return r
+        raise ValueError("too many redirects")
+
+    async def _download_capped(self, url: str, cap: int = 50_000_000):
+        """Stream a download with validated redirects and a hard size cap."""
+        from urllib.parse import urljoin
+        client = await self._get_client()
+        for _ in range(6):
+            if not self._allowed_url(url):
+                raise ValueError(f"URL host not allowed: {url[:120]}")
+            async with client.stream("GET", url) as r:
+                loc = r.headers.get("location")
+                if r.status_code in (301, 302, 303, 307, 308) and loc:
+                    url = urljoin(url, loc); continue
+                if r.status_code != 200:
+                    return r.status_code, b""
+                chunks, total = [], 0
+                async for chunk in r.aiter_bytes():
+                    total += len(chunk)
+                    if total > cap:
+                        raise ValueError(f"download exceeds {cap} byte cap")
+                    chunks.append(chunk)
+                return 200, b"".join(chunks)
+        raise ValueError("too many redirects")
 
     async def close(self) -> None:
         if self._client and not self._client.is_closed:
@@ -75,9 +121,10 @@ class PerchanceAPI:
         client = await self._get_client()
 
         # Primary: official stable endpoint used by dynamic-import-plugin
+        primary_error = None
         url = f"{BASE}/api/getGeneratorsAndDependencies?generatorNames={name}"
         try:
-            r = await client.get(url)
+            r = await self._send("GET", url)
             if r.status_code == 200:
                 data = r.json()
                 gens = data.get("generators") or {}
@@ -98,13 +145,13 @@ class PerchanceAPI:
                         "source": "getGeneratorsAndDependencies",
                         "raw_keys": list(entry.keys()) if isinstance(entry, dict) else [],
                     }
-        except Exception:
-            pass
+        except Exception as e:
+            primary_error = str(e)
 
         # Fallback: plain-text lists download
         url2 = f"{BASE}/api/downloadGenerator?generatorName={name}&listsOnly=true"
         try:
-            r2 = await client.get(url2)
+            r2 = await self._send("GET", url2)
             if r2.status_code == 200 and r2.text.strip():
                 return {
                     "ok": True,
@@ -114,12 +161,12 @@ class PerchanceAPI:
                     "source": "downloadGenerator?listsOnly=true",
                 }
         except Exception as e:
-            return {"ok": False, "name": name, "error": str(e)}
+            return {"ok": False, "name": name, "error": f"{e} (primary: {primary_error})"}
 
         return {
             "ok": False,
             "name": name,
-            "error": f"Generator '{name}' not found or empty via public list APIs",
+            "error": f"Generator '{name}' not found or empty via public list APIs (primary: {primary_error})",
         }
 
     async def fetch_html(self, name: str) -> dict[str, Any]:
@@ -127,7 +174,7 @@ class PerchanceAPI:
         client = await self._get_client()
         url = f"{BASE}/api/getGeneratorHtml?generatorName={name}"
         try:
-            r = await client.get(url)
+            r = await self._send("GET", url)
             if r.status_code == 200:
                 text = r.text
                 return {
@@ -154,7 +201,7 @@ class PerchanceAPI:
         output = html.get("html") or "" if html.get("ok") else ""
 
         return {
-            "ok": bool(model or output),
+            "ok": bool(lists.get("ok") and html.get("ok")),
             "name": name,
             "modelText": model,
             "outputTemplate": output,
@@ -208,8 +255,10 @@ class PerchanceAPI:
 
             model_path = gen_dir / "main.pjs"
             output_path = gen_dir / "index.html"
-            model_path.write_text(model, encoding="utf-8")
-            output_path.write_text(output, encoding="utf-8")
+            for _path, _text in ((model_path, model), (output_path, output)):
+                _tmp = _path.with_suffix(_path.suffix + ".tmp")
+                _tmp.write_text(_text, encoding="utf-8")
+                _tmp.replace(_path)
 
             result["files"] = {
                 "model": str(model_path),
@@ -229,6 +278,10 @@ class PerchanceAPI:
             return {"ok": False, "error": m.get("error"),
                     "file_count": 0, "files": {}}
         manifest = m["manifest"] or {}
+        _total = sum(int((e or {}).get("size") or 0) for e in manifest.values())
+        if _total > 200_000_000:
+            return {"ok": False, "error": f"src manifest total {_total} bytes exceeds 200MB pull cap",
+                    "file_count": 0, "files": {}}
         client = await self._get_client()
         files: dict[str, Any] = {}
         errors: dict[str, str] = {}
@@ -255,12 +308,11 @@ class PerchanceAPI:
                                   "local": str(dest0)}, None
             async with sem:
                 try:
-                    r = await client.get(f"https://user.uploads.dev/file/{key}")
-                    if r.status_code != 200:
-                        return path, None, f"uploads HTTP {r.status_code}"
+                    status, content = await self._download_capped(f"https://user.uploads.dev/file/{key}")
+                    if status != 200:
+                        return path, None, f"uploads HTTP {status}"
                 except Exception as e:
                     return path, None, str(e)
-            content = r.content
             expected = (entry or {}).get("size")
             info = {"key": key, "size": len(content),
                     "size_verified": expected is None or len(content) == int(expected),
@@ -306,7 +358,7 @@ class PerchanceAPI:
         """
         client = await self._get_client()
         try:
-            r = await client.get(f"{BASE}/api/generatorPageDataVersion/{name}")
+            r = await self._send("GET", f"{BASE}/api/generatorPageDataVersion/{name}")
             if r.status_code != 200:
                 return {"ok": False, "name": name,
                         "error": f"generatorPageDataVersion HTTP {r.status_code}"}
@@ -319,7 +371,7 @@ class PerchanceAPI:
             v.get("editorPayloadRevision", 2), v.get("schema", 2))
         url = f"{BASE}/api/generatorPageData/{name}/{suffix}"
         try:
-            r = await client.get(url)
+            r = await self._send("GET", url)
             if r.status_code != 200:
                 return {"ok": False, "name": name, "version": v,
                         "error": f"generatorPageData HTTP {r.status_code}",
@@ -361,6 +413,10 @@ class PerchanceAPI:
         Resolves path -> key via srcManifest, downloads
         user.uploads.dev/file/<key>, verifies size when known.
         """
+        from pathlib import PurePosixPath as _PP
+        _pp = _PP(path)
+        if _pp.is_absolute() or ".." in _pp.parts or chr(92) in path or not _pp.parts:
+            return {"ok": False, "name": name, "path": path, "error": "unsafe src path"}
         m = await self._fetch_src_manifest(name)
         if not m.get("ok"):
             return {**m, "path": path}
@@ -376,13 +432,12 @@ class PerchanceAPI:
         url = f"https://user.uploads.dev/file/{key}"
         client = await self._get_client()
         try:
-            r = await client.get(url)
+            status, content = await self._download_capped(url)
         except Exception as e:
             return {"ok": False, "name": name, "path": path, "error": str(e)}
-        if r.status_code != 200:
+        if status != 200:
             return {"ok": False, "name": name, "path": path, "key": key,
-                    "error": f"uploads HTTP {r.status_code}", "source": url}
-        content = r.content
+                    "error": f"uploads HTTP {status}", "source": url}
         expected = entry.get("size")
         out: dict[str, Any] = {
             "ok": True, "name": name, "path": path, "key": key,
@@ -404,7 +459,7 @@ class PerchanceAPI:
     async def generator_stats(self, name: str) -> dict[str, Any]:
         """GET /api/getGeneratorStats?name=NAME -> views, lastEditTime, metaData, publicId."""
         client = await self._get_client()
-        r = await client.get(f"{BASE}/api/getGeneratorStats", params={"name": name})
+        r = await self._send("GET", f"{BASE}/api/getGeneratorStats", params={"name": name})
         if r.status_code != 200:
             return {"ok": False, "name": name, "error": f"HTTP {r.status_code}"}
         data = r.json()
@@ -415,7 +470,7 @@ class PerchanceAPI:
     async def recent_generators(self) -> dict[str, Any]:
         """GET /api/getGeneratorList -> recently updated generators (name, views, lastEditTime, metaData)."""
         client = await self._get_client()
-        r = await client.get(f"{BASE}/api/getGeneratorList",
+        r = await self._send("GET", f"{BASE}/api/getGeneratorList",
                              headers={"Referer": f"{BASE}/generators"})
         if r.status_code != 200:
             return {"ok": False, "error": f"HTTP {r.status_code}"}
@@ -427,7 +482,7 @@ class PerchanceAPI:
     async def community_posts(self) -> dict[str, Any]:
         """GET /api/getCommunityData -> recent community forum post titles + ages."""
         client = await self._get_client()
-        r = await client.get(f"{BASE}/api/getCommunityData")
+        r = await self._send("GET", f"{BASE}/api/getCommunityData")
         if r.status_code != 200:
             return {"ok": False, "error": f"HTTP {r.status_code}"}
         data = r.json()
@@ -439,7 +494,7 @@ class PerchanceAPI:
         """GET /api/getDynamicMetaData?__generatorName=NAME&... -> rendered title/description/image."""
         client = await self._get_client()
         q = {"__generatorName": name, **(params or {})}
-        r = await client.get(f"{BASE}/api/getDynamicMetaData", params=q)
+        r = await self._send("GET", f"{BASE}/api/getDynamicMetaData", params=q)
         if r.status_code != 200:
             return {"ok": False, "name": name, "error": f"HTTP {r.status_code}"}
         data = r.json()
@@ -450,7 +505,7 @@ class PerchanceAPI:
     async def page_data_meta(self, name: str) -> dict[str, Any]:
         """POST /api/getGeneratorPageData -> authoritative generator record; meta fields only here."""
         client = await self._get_client()
-        r = await client.post(f"{BASE}/api/getGeneratorPageData", json={"generatorName": name})
+        r = await self._send("POST", f"{BASE}/api/getGeneratorPageData", json={"generatorName": name})
         if r.status_code != 200:
             return {"ok": False, "name": name, "error": f"HTTP {r.status_code}"}
         data = r.json()
@@ -467,7 +522,7 @@ class PerchanceAPI:
     async def dependencies(self, name: str) -> dict[str, Any]:
         """POST /api/getGeneratorPageData -> direct imports + dependency source sizes."""
         client = await self._get_client()
-        r = await client.post(f"{BASE}/api/getGeneratorPageData", json={"generatorName": name})
+        r = await self._send("POST", f"{BASE}/api/getGeneratorPageData", json={"generatorName": name})
         if r.status_code != 200:
             return {"ok": False, "name": name, "error": f"HTTP {r.status_code}"}
         data = r.json()
