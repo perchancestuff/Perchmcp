@@ -40,6 +40,7 @@ from core.api import PerchanceAPI
 from core.browser import BrowserSession
 from core.dsl import PerchanceDSL
 from core.gate_audit import audit as _gate_audit
+from core.publish_audit import audit as _publish_audit
 from core.editor import LiveEditor
 from core.upload import upload_public as _upload_public
 from core.workspace import Workspace
@@ -64,8 +65,8 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate grep_source find_list diff_local read_file_local diff_src generator_stats help_tools history".split())
-_CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats help_tools history audit_publish".split())
+_CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
@@ -319,6 +320,55 @@ async def audit_age_gate(name: Annotated[str, Field(description='Generator name,
         return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def audit_publish(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
+    """Pre-publish checklist for a generator: $meta title/description/tags/image, TODO markers, console.log, hardcoded secrets, and an age gate if adult signals are present. Read-only, auto-pulls if missing, follows gate-named imports. Use before sharing publicly; audit_age_gate for the deep gate check, analyze_lists for list structure."""
+    try:
+        if not WORKSPACE.exists(name):
+            await API.pull(name, WORKSPACE.root)
+        model = WORKSPACE.read_model(name); html = WORKSPACE.read_output(name)
+        imported = {}
+        for imp in __import__('re').findall(r"\{import:([\w-]+)\}", model):
+            if 'gate' in imp.lower():
+                if not WORKSPACE.exists(imp):
+                    await API.pull(imp, WORKSPACE.root)
+                imported[imp] = WORKSPACE.read_model(imp) + "\n" + WORKSPACE.read_output(imp)
+        data = _publish_audit(model, html, imported); data["name"] = name
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def fork_generator(source: Annotated[str, Field(description='Existing generator to copy, the <name> in perchance.org/<name>')], target: Annotated[str, Field(description='New generator name for the fork')], overwrite: Annotated[bool, Field(description='Replace an existing local workspace copy of target')] = False) -> str:
+    """Fork a generator into the local workspace under a new name: fetches source panes browser-free, writes them as target, ready to edit and push. Perchance has no API to create generators, so create target once in the browser if it does not exist remotely, then start + push_all. Not pull (same name mirror); not push_all (syncs existing workspace copy)."""
+    try:
+        if WORKSPACE.exists(target) and not overwrite:
+            return _err(f"Local copy of '{target}' exists; pass overwrite=true to replace it.")
+        remote = await API.fetch_generator(source)
+        if not remote.get("ok"):
+            return _err(f"Could not fetch '{source}'")
+        d = WORKSPACE.gen_dir(target)
+        (d / "main.pjs").write_text(remote.get("modelText") or "", encoding="utf-8")
+        (d / "index.html").write_text(remote.get("outputTemplate") or "", encoding="utf-8")
+        exists_remote = bool((await API.fetch_generator(target)).get("ok"))
+        return _ok(source=source, target=target, target_exists_remote=exists_remote,
+                   note=("Target exists remotely: start(target) then push_all(target, dry_run=false)."
+                         if exists_remote else
+                         f"Create perchance.org/{target} in the browser once, then start + push_all."))
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def snapshot_generator(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], label: Annotated[str, Field(description='Label for this snapshot, e.g. before-redesign')] = "manual") -> str:
+    """Take an explicit labeled local snapshot of a generator's workspace panes now, kept with automatic pre-push snapshots (newest 20). Restore with undo, list with history. Use before risky edits. Not history (lists only); not undo (restores)."""
+    try:
+        if not WORKSPACE.exists(name):
+            return _err("No local copy. Run pull first.", name=name)
+        snap = WORKSPACE.snapshot_history(name, WORKSPACE.read_model(name), WORKSPACE.read_output(name), label)
+        return _ok(name=name, snapshot=snap, note="undo(name) restores the newest snapshot")
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def grep_source(
     name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
     pattern: Annotated[str, Field(description='Regex pattern to search for')],
@@ -417,10 +467,7 @@ async def patch_local(
     replace_all: Annotated[bool, Field(description='Replace every occurrence instead of requiring a unique match')] = False,
     apply_live: Annotated[bool, Field(description='Also apply the edit to the live editor session')] = False,
 ) -> str:
-    """
-    Exact text patch on local workspace pane.
-    Prefer edit_list for list items when possible.
-    """
+    """Exact find-and-replace patch on one local workspace pane (model main.pjs or output index.html). old_string must match exactly once unless replace_all=true; run grep_source first for exact text. Disk only unless apply_live=true with a live session on this generator; nothing reaches Perchance until push_all. Prefer edit_list for list items, write_local for a whole pane, patch_live for the live editor."""
     try:
         if not WORKSPACE.exists(name):
             return _err("No local copy. Run pull first.", name=name)
@@ -530,7 +577,7 @@ async def stop() -> str:
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def navigate(url: Annotated[str, Field(description='Full URL to open or fetch')]) -> str:
-    """Navigate the live page to any URL (recovery / Cloudflare clear)."""
+    """Navigate the live browser page to a full URL. Recovery tool: clear a Cloudflare challenge or return to the editor. Requires a running live session (start first); navigation loses unsaved live-editor state, so save_live first if edits pending. Not start (opens a generator session); not super_fetch (fetches without a browser)."""
     return json.dumps(await SESSION.navigate(url), ensure_ascii=False, indent=2)
 
 
@@ -1556,11 +1603,7 @@ async def editable_get(name: Annotated[str, Field(description='Generator name, t
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def dynamic_import(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], list_name: Annotated[str, Field(description='Name of a list defined in main.pjs')] = "output", count: Annotated[int, Field(description='How many items to draw from the imported list')] = 1) -> str:
-    """
-    dynamic-import-plugin: load another generator at runtime and evaluate
-    one of its lists (default "output"), count times. Needs live session,
-    generator importing: dynamicImport = {import:dynamic-import-plugin}
-    """
+    """Evaluate a list from another generator at runtime via dynamic-import-plugin, drawing count items (1-50) from list_name (default output). Read-only sampling of an imported generator without forking it. Requires a live session (start first) and dynamicImport = {import:dynamic-import-plugin} in main.pjs. Not pull (copies source to disk); not generate_text (AI model)."""
     if not SESSION.running:
         return _err("No live session. Call start first.")
     count = max(1, min(count, 50))
@@ -1645,7 +1688,7 @@ async def comments_embed(channel: Annotated[str, Field(description='Comments cha
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def help_tools() -> str:
-    """Operating guide for perch — the Perchance MCP server."""
+    """Operating guide for perch: which tool for which job, workflow order (pull, edit, push, save), safety rules. Call first in a new session or when unsure which tool fits; guidance only, changes nothing. Not workspace_status (disk state) or generator_stats (public stats)."""
     guide = {
         "product": "perch — full MCP control for Perchance generators",
         "read_source": "pull → outline / analyze_lists / grep_source / read_local / find_list",
@@ -1800,8 +1843,8 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate grep_source find_list history"),
-    ("Edit locally", "edit_list patch_local write_local write_file_local read_file_local move_src diff_local diff_src"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history"),
+    ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),
     ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch"),
