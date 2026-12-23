@@ -60,7 +60,7 @@ pip install -r requirements.txt
 playwright install firefox         # only needed for live-editor tools
 ```
 
-> **Termux:** create the venv with `--system-site-packages` (`python3 -m venv --system-site-packages .venv`). A plain venv gets a pip `cryptography` wheel (pulled in by `mcp` v2) that fails to load on Termux; the system-site-packages venv uses Termux's own build instead.
+> **Termux (Android):** different setup, see [Termux](#termux-android) below. Do not use the plain venv above.
 >
 > Pinned to `mcp>=1.30,<2`: the v2 `cryptography` wheel breaks on Termux. If you see `perch: 'mcp' not found in this Python`, you're running the wrong Python. Use the venv one.
 
@@ -80,6 +80,29 @@ Point your MCP client at the **venv Python** (sample in [`examples/claude_deskto
 Windows: `C:\\path\\to\\Perchmcp\\.venv\\Scripts\\python.exe`. Workspace dirs are cwd-relative, so set the client cwd to the repo root if it supports that, and pulls land in one place.
 
 Running `server.py` directly in a terminal just sits there waiting for an MCP client. That's normal, it hasn't hung. `Ctrl+C` to stop. It prints a tool summary first; `python server.py --tools` prints just that and exits. `python server.py doctor` checks your install and prints a ready-to-paste MCP config.
+
+### Termux (Android)
+
+perch is built and tested on Termux. Full setup from a fresh install:
+
+```bash
+pkg update && pkg upgrade
+pkg install git python nodejs x11-repo
+pkg install chromium
+git clone https://github.com/perchancestuff/Perchmcp.git
+cd Perchmcp
+python -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python server.py doctor
+```
+
+Termux gotchas:
+
+- **Always `--system-site-packages`** for the venv. A plain venv pulls a pip `cryptography` wheel that fails to load on Termux; the system venv uses the Termux build instead.
+- **Do NOT run `playwright install`.** Stock Firefox cannot drive Playwright on Termux and headless Firefox hangs. perch auto-detects Termux and fails over to system Chromium. Override with `PERCH_BROWSER_PATH=/path/to/chromium` if yours lives elsewhere.
+- **No writable `/tmp`** for some workflows; perch keeps workspace and browser profile under the repo (`.perchance-workspace/`, `.perchance-browser/`), both gitignored.
+- **Point your MCP client at the venv Python** with absolute paths, e.g. `/data/data/com.termux/files/home/Perchmcp/.venv/bin/python` and `.../Perchmcp/server.py`. Bare `python` shims fail in clients that spawn without a shell.
+- **Keep Termux awake** during live sessions: run `termux-wake-lock` (needs the Termux:API app + `pkg install termux-api`) so Android does not kill the browser mid-push.
 
 ### Read-only mode and tool profiles
 
