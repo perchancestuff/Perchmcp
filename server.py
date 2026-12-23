@@ -65,7 +65,7 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats help_tools history audit_publish".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators help_tools history audit_publish".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
@@ -1631,34 +1631,43 @@ async def dynamic_import(name: Annotated[str, Field(description='Generator name,
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def generator_stats(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
-    """
-    generator-stats-plugin: view count + last edit time for any generator.
-    Needs live session, generator importing:
-    generatorStats = {import:generator-stats-plugin}
-    """
-    if not SESSION.running:
-        return _err("No live session. Call start first.")
-    js = f"""async () => {{
-        const fn = (typeof root !== 'undefined') ? root.generatorStats : undefined;
-        if (typeof fn !== 'function')
-            return {{ok:false, error:'root.generatorStats missing: add '
-                + 'generatorStats = {{import:generator-stats-plugin}} to lists pane, save, refresh'}};
-        const out = {{ok:true, generator:{json.dumps(name)}}};
-        for (const kind of ['views', 'lastEditTime']) {{
-            const holder = document.createElement('div');
-            holder.innerHTML = String(fn({json.dumps(name)}, kind));
-            document.body.appendChild(holder);
-            for (let i = 0; i < 50 && !holder.textContent.trim(); i++)
-                await new Promise(r => setTimeout(r, 100));
-            out[kind] = holder.textContent.trim() || null;
-            holder.remove();
-        }}
-        return out;
-    }}"""
-    result = await SESSION.evaluate(js, frame="preview")
-    if isinstance(result, dict) and isinstance(result.get("result"), dict):
-        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
-    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+    """Public stats for one generator, browser-free: view count, last edit time, $meta title/description/tags/image, publicId. No live session or plugin import needed. Use to check if a generator exists, how active it is, or whether remote changed since pull. Not recent_generators (the recently-updated feed); not workspace_status (local disk state)."""
+    try:
+        data = await API.generator_stats(name)
+        if not data.get("ok"):
+            return _err(data.get("error") or "not found", name=name)
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def recent_generators(limit: Annotated[int, Field(description='Max results to return, 1-100')] = 20, query: Annotated[str, Field(description='Filter: substring match on name, title, description, or tags')] = "", min_views: Annotated[int, Field(description='Filter: minimum view count')] = 0) -> str:
+    """Recently updated public generators on Perchance (the perchance.org/generators feed, roughly the last 9 hours, ~450 entries), newest first with views, last edit time, title, description, tags. Browser-free, no session needed. Filter with query (name/title/description/tags) and min_views to find active projects or check if a name/topic is taken. Not generator_stats (one generator by name); not pull (copies source)."""
+    try:
+        data = await API.recent_generators()
+        if not data.get("ok"):
+            return _err(data.get("error") or "recent list unavailable")
+        gens = data["generators"]
+        q = query.strip().lower()
+        out = []
+        for g in gens:
+            if (g.get("views") or 0) < min_views:
+                continue
+            meta = g.get("metaData") or {}
+            if q:
+                hay = " ".join([g.get("name") or "", meta.get("title") or "",
+                                meta.get("description") or "", " ".join(meta.get("tags") or [])]).lower()
+                if q not in hay:
+                    continue
+            out.append({"name": g.get("name"), "views": g.get("views"),
+                        "last_edit_ago_s": round((g.get("lastEditTime_ago") or 0) / 1000),
+                        "title": meta.get("title"), "tags": meta.get("tags") or [],
+                        "description": (meta.get("description") or "")[:200]})
+            if len(out) >= max(1, min(limit, 100)):
+                break
+        return _ok(total_in_feed=len(gens), returned=len(out), generators=out)
+    except Exception as e:
+        return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def comments_embed(channel: Annotated[str, Field(description='Comments channel name')] = "", width: Annotated[int, Field(description='Width in pixels')] = 300, height: Annotated[int, Field(description='Height in pixels')] = 250) -> str:
@@ -1843,13 +1852,13 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators"),
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),
     ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch"),
     ("Perchance AI", "generate_image generate_text"),
-    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import generator_stats comments_embed server_set_code server_rpc server_message"),
+    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
 ]
 

@@ -12,6 +12,8 @@ Stable public endpoints (documented in platform plugins):
 - GET /api/generatorPageData/NAME/<lastEditTime>-<saveCount>-<rev>-<schema>
   -> { generator: { modelText, outputTemplate, srcManifest: {path:{key,size}} } }
   Saved src bytes: https://user.uploads.dev/file/<key>
+- GET /api/getGeneratorStats?name=NAME -> views, lastEditTime, metaData, publicId
+- GET /api/getGeneratorList -> recently updated generators feed
 - GET /api/getGeneratorHtml?generatorName=NAME
       → HTML panel (output / index.html)
 """
@@ -388,3 +390,26 @@ class PerchanceAPI:
             out["content_b64"] = base64.b64encode(content).decode()
             out["binary"] = True
         return out
+
+    async def generator_stats(self, name: str) -> dict[str, Any]:
+        """GET /api/getGeneratorStats?name=NAME -> views, lastEditTime, metaData, publicId."""
+        client = await self._get_client()
+        r = await client.get(f"{BASE}/api/getGeneratorStats", params={"name": name})
+        if r.status_code != 200:
+            return {"ok": False, "name": name, "error": f"HTTP {r.status_code}"}
+        data = r.json()
+        if data.get("status") != "success":
+            return {"ok": False, "name": name, "error": data.get("status") or "not found"}
+        return {"ok": True, **(data.get("data") or {})}
+
+    async def recent_generators(self) -> dict[str, Any]:
+        """GET /api/getGeneratorList -> recently updated generators (name, views, lastEditTime, metaData)."""
+        client = await self._get_client()
+        r = await client.get(f"{BASE}/api/getGeneratorList",
+                             headers={"Referer": f"{BASE}/generators"})
+        if r.status_code != 200:
+            return {"ok": False, "error": f"HTTP {r.status_code}"}
+        data = r.json()
+        if data.get("status") != "success":
+            return {"ok": False, "error": data.get("status") or "unexpected response"}
+        return {"ok": True, "generators": data.get("generators") or []}
