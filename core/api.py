@@ -14,6 +14,9 @@ Stable public endpoints (documented in platform plugins):
   Saved src bytes: https://user.uploads.dev/file/<key>
 - GET /api/getGeneratorStats?name=NAME -> views, lastEditTime, metaData, publicId
 - GET /api/getGeneratorList -> recently updated generators feed
+- GET /api/getCommunityData -> community forum post titles
+- GET /api/getDynamicMetaData?__generatorName=NAME&... -> rendered dynamic $meta
+- POST /api/checkGeneratorOwnership {email, sessionToken, generatorName} (in-page only)
 - GET /api/getGeneratorHtml?generatorName=NAME
       → HTML panel (output / index.html)
 """
@@ -413,3 +416,26 @@ class PerchanceAPI:
         if data.get("status") != "success":
             return {"ok": False, "error": data.get("status") or "unexpected response"}
         return {"ok": True, "generators": data.get("generators") or []}
+
+    async def community_posts(self) -> dict[str, Any]:
+        """GET /api/getCommunityData -> recent community forum post titles + ages."""
+        client = await self._get_client()
+        r = await client.get(f"{BASE}/api/getCommunityData")
+        if r.status_code != 200:
+            return {"ok": False, "error": f"HTTP {r.status_code}"}
+        data = r.json()
+        if data.get("status") != "success":
+            return {"ok": False, "error": data.get("status") or "unexpected response"}
+        return {"ok": True, **(data.get("data") or {})}
+
+    async def dynamic_meta(self, name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """GET /api/getDynamicMetaData?__generatorName=NAME&... -> rendered title/description/image."""
+        client = await self._get_client()
+        q = {"__generatorName": name, **(params or {})}
+        r = await client.get(f"{BASE}/api/getDynamicMetaData", params=q)
+        if r.status_code != 200:
+            return {"ok": False, "name": name, "error": f"HTTP {r.status_code}"}
+        data = r.json()
+        if not data.get("success"):
+            return {"ok": False, "name": name, "error": "no dynamic meta for this generator/params"}
+        return {"ok": True, "name": name, **{k: v for k, v in data.items() if k != "success"}}

@@ -65,7 +65,7 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators help_tools history audit_publish".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta help_tools history audit_publish".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
@@ -1670,6 +1670,56 @@ async def recent_generators(limit: Annotated[int, Field(description='Max results
         return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def community_posts(limit: Annotated[int, Field(description='Max posts to return, 1-50')] = 10) -> str:
+    """Recent Perchance community forum posts (title + age), browser-free. Use to see what the community is discussing, feature requests, or platform issues before building. Titles only, no body or author. Not recent_generators (generator feed); not comments_embed (comments on one generator)."""
+    try:
+        data = await API.community_posts()
+        if not data.get("ok"):
+            return _err(data.get("error") or "community data unavailable")
+        posts = [{"title": p.get("title"), "age_hours": round((p.get("secondsAgo") or 0) / 3600, 1)}
+                 for p in (data.get("posts") or [])[:max(1, min(limit, 50))]]
+        return _ok(returned=len(posts), posts=posts)
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def dynamic_meta(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], params_json: Annotated[str, Field(description='Optional JSON object of URL params the generator reads, e.g. {"char":"luna"}')] = "") -> str:
+    """Rendered dynamic $meta for a generator: the title/description/image/robots a shared link with those URL params would show. Browser-free. Use to verify share previews for generators that set dynamic meta from URL params. Not generator_stats (static $meta + views); not audit_publish (local pre-publish checks)."""
+    try:
+        params = json.loads(params_json) if params_json.strip() else {}
+        if not isinstance(params, dict):
+            return _err("params_json must be a JSON object")
+        data = await API.dynamic_meta(name, params)
+        if not data.get("ok"):
+            return _err(data.get("error") or "no dynamic meta", name=name)
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def check_ownership(name: Annotated[str, Field(description='Generator name to check; empty = the generator open in the live session')] = "") -> str:
+    """Check whether the account signed into the live browser session owns a generator, using the session's own credentials in-page (token never leaves the browser). Requires a live session (start first) signed into Perchance. Use before push_all/save_live on a generator you may not own, or to confirm which account a session is using. Not generator_stats (public info, no account); not status (session state)."""
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    js = f"""async () => {{
+        const user = window.app?.store?.data?.user || {{}};
+        const gen = {json.dumps(name)} || window.generatorName;
+        if (!user.email || !user.sessionToken)
+            return {{ok:false, error:'Not signed in in this browser session', generator:gen,
+                     userOwnsThisGenerator: window.userOwnsThisGenerator ?? null}};
+        const r = await fetch('/api/checkGeneratorOwnership', {{method:'POST',
+            headers:{{'Content-Type':'application/json'}},
+            body: JSON.stringify({{email:user.email, sessionToken:user.sessionToken, generatorName:gen}})}});
+        const data = await r.json().catch(() => ({{}}));
+        return {{ok:true, generator:gen, account_email:user.email,
+                 userOwnsThisGenerator: window.userOwnsThisGenerator ?? null, response:data}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="page")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def comments_embed(channel: Annotated[str, Field(description='Comments channel name')] = "", width: Annotated[int, Field(description='Width in pixels')] = 300, height: Annotated[int, Field(description='Height in pixels')] = 250) -> str:
     """
     comments-plugin: get the embed HTML for a comments section on the live
@@ -1852,7 +1902,7 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts dynamic_meta check_ownership"),
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),
