@@ -241,7 +241,7 @@ class PerchanceAPI:
         sem = asyncio.Semaphore(16)
         async def one(path, entry):
             pp = PurePosixPath(path)
-            if pp.is_absolute() or ".." in pp.parts or not pp.parts:
+            if pp.is_absolute() or ".." in pp.parts or chr(92) in path or not pp.parts:
                 return path, None, "unsafe path rejected"
             key = (entry or {}).get("key")
             if not key or "/" in str(key) or ".." in str(key):
@@ -371,6 +371,8 @@ class PerchanceAPI:
                              "(unsaved/collab-pending needs live session)",
                     "available": sorted((m["manifest"] or {}).keys())}
         key = entry["key"]
+        if "/" in str(key) or ".." in str(key) or chr(92) in str(key):
+            return {"ok": False, "name": name, "path": path, "error": "unsafe key in manifest"}
         url = f"https://user.uploads.dev/file/{key}"
         client = await self._get_client()
         try:

@@ -907,7 +907,7 @@ async def diff_src(name: Annotated[str, Field(description='Generator name, the <
         "local_files": {}}, note="No local src/ dir; treated as empty.")
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
-async def push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False) -> str:
+async def push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False, panes_only: Annotated[bool, Field(description='Push panes only, leave remote src/ untouched (used by undo)')] = False) -> str:
     """Sync panes + src/ from workspace to generator in one reviewed plan.
 
     Panes: local main.pjs/index.html vs remote (sha256 + unified diff).
@@ -949,7 +949,7 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
     plan = {"panes": pane_plan, "src": src_diff.get("diff")}
     changed_panes = [p for p in ("model", "output") if pane_plan[p]["changed"]]
     src_plan = plan["src"] or {}
-    src_work = bool(src_plan.get("adds") or src_plan.get("changed")
+    src_work = (not panes_only) and bool(src_plan.get("adds") or src_plan.get("changed")
                     or (delete and src_plan.get("deletes")))
     baseline = {}
     bp = gen_dir / ".perch-baseline.json"
@@ -964,17 +964,22 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
             diverged.append({"file": fname, "kind": "pane",
                              "baseline_sha256": base[:16],
                              "remote_sha256": pane_plan[pane]["remote_sha256"][:16]})
-    local_src_files = src_plan.get("local_files") or {}
-    for path in src_plan.get("changed") or []:
-        rel = f"src/{path}"
-        if baseline.get(rel) == (local_src_files.get(path) or {}).get("sha256"):
-            diverged.append({"file": rel, "kind": "src",
-                             "note": "local unchanged since pull, remote changed"})
-    for path in src_plan.get("adds") or []:
-        rel = f"src/{path}"
-        if rel in baseline and baseline[rel] == (local_src_files.get(path) or {}).get("sha256"):
-            diverged.append({"file": rel, "kind": "src",
-                             "note": "deleted remotely since pull, push would re-add"})
+    if not panes_only:
+        risky = list(src_plan.get("changed") or [])
+        if delete:
+            risky += src_plan.get("deletes") or []
+        for path in risky:
+            got = await API.fetch_src_file(name, path)
+            if not got.get("ok") or got.get("sha256") != baseline.get(f"src/{path}"):
+                diverged.append({"file": f"src/{path}", "kind": "src",
+                                 "note": "remote src changed since pull or could not verify"})
+        for path in src_plan.get("adds") or []:
+            if f"src/{path}" in baseline:
+                diverged.append({"file": f"src/{path}", "kind": "src",
+                                 "note": "deleted remotely since pull, push would re-add"})
+    if not baseline and (changed_panes or src_work):
+        diverged.append({"file": ".perch-baseline.json", "kind": "baseline",
+                         "note": "no pull baseline; pull first or force=true"})
     plan["remote_diverged"] = diverged
     if dry_run:
             return _ok(name=name, dry_run=True, plan=plan,
@@ -1024,16 +1029,28 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
         if verified_panes:
             break
         await asyncio.sleep(2)
-    after_src = await API.list_src(name)
+    after_src = {"ok": True, "files": {}} if panes_only else await API.list_src(name)
     after_files = after_src.get("files") or {}
     local_src = src_plan.get("local_files") or {}
     expected_src = set(local_src) | (set() if delete
                                      else set(src_plan.get("deletes") or []))
-    verified_src = bool(after_src.get("ok")) and set(after_files) == expected_src and all(
+    verified_src = True if panes_only else (bool(after_src.get("ok")) and set(after_files) == expected_src and all(
         int((after_files[k] or {}).get("size") or -1) == local_src[k]["size"]
-        for k in local_src)
-    baseline_files = _write_baseline(gen_dir) \
-        if verified_panes and verified_src else None
+        for k in local_src))
+    if verified_panes and panes_only:
+        _bp = gen_dir / ".perch-baseline.json"
+        _base = {}
+        if _bp.is_file():
+            try: _base = json.loads(_bp.read_text()).get("files", {})
+            except Exception: _base = {}
+        _base["main.pjs"] = pane_plan["model"]["local_sha256"]
+        _base["index.html"] = pane_plan["output"]["local_sha256"]
+        _bp.write_text(json.dumps({"files": _base}, indent=2))
+        baseline_files = len(_base)
+    elif verified_panes and verified_src:
+        baseline_files = _write_baseline(gen_dir)
+    else:
+        baseline_files = None
     return _ok(name=name, dry_run=False, applied=True, plan=plan,
                baseline_files=baseline_files,
                pane_results=pane_results, src=src_res, save=save_res,
@@ -1094,7 +1111,9 @@ async def undo(name: Annotated[str, Field(description='Generator name, the <name
     pre = WORKSPACE.snapshot_history(name, cur_m, cur_o, "pre-undo")
     restored = WORKSPACE.restore_history(name, target["id"])
     if SESSION.running and SESSION.generator_name == name:
-        pushed = json.loads(await push_all(name, dry_run=False, force=True))
+        pushed = json.loads(await push_all(name, dry_run=False, force=True, panes_only=True))
+        if not pushed.get("ok"):
+            return _err("Workspace restored but pane push failed; remote unchanged or partly written, check pushed.", restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)
         return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)
     return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=False,
                note="Workspace restored only. start on this generator, then push_all(dry_run=false) to apply.")
@@ -1499,6 +1518,10 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
         if out.get("ok") and out.get("url"):
             import urllib.request
             try:
+                from urllib.parse import urlparse as _up
+                _u = _up(out["url"]); _host = (_u.hostname or "").lower()
+                if _u.scheme != "https" or not (_host == "perchance.org" or _host.endswith(".perchance.org") or _host == "uploads.dev" or _host.endswith(".uploads.dev")):
+                    raise ValueError(f"readback URL host not allowed: {_host}")
                 req = urllib.request.Request(out["url"], headers={"User-Agent": "perch-mcp"})
                 with urllib.request.urlopen(req, timeout=60) as resp:
                     back = resp.read(50_000_001)

@@ -42,6 +42,7 @@ async def main():
                 undo = await call(s, "undo", {"name": NAME, "dry_run": False})
                 print("undo ok:", undo.get("ok"), "|", str(undo.get("note"))[:100])
                 assert undo.get("ok"), undo
+                assert undo["pushed"]["ok"], undo
                 print("UNDO PASSED")
             finally:
                 main_pjs.write_text(orig)
@@ -49,4 +50,5 @@ async def main():
                 print("restore push ok:", back.get("ok"), "verified:", back.get("verified"))
                 await call(s, "stop")
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

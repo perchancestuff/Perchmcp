@@ -1,6 +1,6 @@
 # perch: operating manual
 
-Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 66 tools.
+Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 78 tools.
 
 ## When to use
 
@@ -43,6 +43,7 @@ Files on disk are the source of truth. Re-pull instead of trusting memory of a g
 
 - **push_all** is the default ship path: diffs local panes vs remote by sha256, plans src/ sync, defaults `dry_run: true`
 - Remote src/ deletes only happen with `delete: true`. Never pass it without showing the user the plan first
+- Never pass `force: true` to push_all without asking the user first; it overwrites browser edits made since pull
 - **push_src** is src-only; **diff_src** is the read-only preview of either
 - **pull** lists stale local src files but never deletes them
 - Browser-free src reads (**list_src**/**get_src**) see saved files only; unsaved/collab bytes need **list_src_live** family
@@ -117,7 +118,7 @@ Regenerate with `python scripts/gen_skill_tools.py`.
 - `move_src_live(old_path: Annotated[str, Field(description='Current file path to rename/move from')], new_path: Annotated[str, Field(description='Destination file path to rename/move to')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False, overwrite: Annotated[bool, Field(description='Overwrite the destination if it already exists')] = False)` — Rename/move a src/ file in the live session: read, write new (sha-verified), delete old. Live session src/ rename. Not move_src, which renames only the local copy.
 - `push_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True)` — Sync local .perchance-workspace/<name>/src/ up to the generator.
 - `diff_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')])` — Diff local workspace src/ against saved srcManifest. No writes.
-- `push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False)` — Sync panes + src/ from workspace to generator in one reviewed plan.
+- `push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False, panes_only: Annotated[bool, Field(description='Push panes only, leave remote src/ untouched (used by undo)')] = False)` — Sync panes + src/ from workspace to generator in one reviewed plan.
 - `history(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')])` — List local snapshots for a generator, newest first.
 - `undo(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], steps: Annotated[int, Field(description='How many snapshots back to restore; 1 is the most recent pre-push state')] = 1, dry_run: Annotated[bool, Field(description='Report the restore diff and remote divergence without writing anything; set false to apply')] = True)` — Ctrl+Z for agent edits: restore panes from a pre-push snapshot. dry_run=true (default) only reports the diff and whether the remote diverged (browser edit since last push); nothing is written.
 - `save_live()` — Save generator server-side (owned/collab only, profile must be logged in).

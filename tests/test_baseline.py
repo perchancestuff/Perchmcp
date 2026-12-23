@@ -44,10 +44,31 @@ async def main():
                       "|", str(applied.get("error"))[:80])
                 assert applied.get("ok") is False
                 assert "diverged" in str(applied.get("error"))
+                # src file in baseline but gone remotely -> re-add flagged
+                srcf = GEN / "src" / "baseline-test.txt"
+                srcf.parent.mkdir(exist_ok=True)
+                srcf.write_text("x")
+                base = json.loads(bp.read_text())
+                base["files"]["src/baseline-test.txt"] = "a" * 64
+                bp.write_text(json.dumps(base, indent=2))
+                dry3 = await call(s, "push_all", {"name": "perch-reader", "dry_run": True})
+                div3 = (dry3.get("plan") or {}).get("remote_diverged") or []
+                print("src re-add diverged:", [d["file"] for d in div3])
+                assert any(d["file"] == "src/baseline-test.txt" for d in div3), div3
+                srcf.unlink()
+
+                # missing baseline -> flagged, not silently allowed
+                bp.unlink()
+                dry4 = await call(s, "push_all", {"name": "perch-reader", "dry_run": True})
+                div4 = (dry4.get("plan") or {}).get("remote_diverged") or []
+                print("missing baseline diverged:", [d["kind"] for d in div4])
+                assert any(d["kind"] == "baseline" for d in div4), div4
+
                 print("BASELINE REFUSAL TEST PASSED")
             finally:
                 main_pjs.write_text(orig)
                 restore = await call(s, "pull", {"name": "perch-reader", "force": True})
                 print("restore pull ok:", restore.get("ok"))
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
