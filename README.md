@@ -264,7 +264,7 @@ https://github.com/perchancestuff/Perchmcp
 
 ## Fork it
 
-MIT. Fork it, rename it, ship your own version for your own corner of Perchance. If you build something with it, a link back is appreciated but not required. PRs welcome too, especially new endpoint coverage and live-editor robustness.
+MIT. Fork it, rename it, ship your own version for your own corner of Perchance. Only ask: keep the LICENSE and NOTICE files and credit perch with a link back to this repo (see Attribution above). PRs welcome too, especially new endpoint coverage and live-editor robustness.
 
 ## License
 
