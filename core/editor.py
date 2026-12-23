@@ -321,7 +321,7 @@ class LiveEditor:
         snap = self.session.console_snapshot()
         return {
             "ok": True,
-            "page": res.get("result"),
+            "page": self.session._redact_obj(res.get("result")),
             **snap,
         }
 

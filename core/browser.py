@@ -63,6 +63,12 @@ class BrowserSession:
             text = text.replace(key, "REDACTED").replace(_q(key, safe=""), "REDACTED")
         return text
 
+    def _redact_obj(self, obj):
+        if isinstance(obj, str): return self._redact(obj)
+        if isinstance(obj, dict): return {k: self._redact_obj(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)): return [self._redact_obj(v) for v in obj]
+        return obj
+
     async def start(self, name: str, *, collab_key=None, force=False,
                     width=1500, height=900, headed=None, engine=None):
         """Cloudflare recovery ladder + engine failover matrix."""

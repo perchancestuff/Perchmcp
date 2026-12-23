@@ -109,7 +109,7 @@ class PerchanceAPI:
                     async for chunk in r.aiter_bytes(65536):
                         if total + len(chunk) > cap:
                             raise _DownloadError(
-                                f"download exceeds {cap} byte cap", cap + 1)
+                                f"download exceeds {cap} byte cap", total + len(chunk))
                         total += len(chunk)
                         chunks.append(chunk)
                 except _DownloadError:
@@ -413,7 +413,11 @@ class PerchanceAPI:
                 _flags |= getattr(_os, "O_NOFOLLOW", 0)
                 _fd = _os.open(dest, _flags, 0o644)
                 try:
-                    _os.write(_fd, content)
+                    _view = memoryview(content)
+                    while _view:
+                        _n = _os.write(_fd, _view)
+                        if _n <= 0: raise OSError("short write to src file")
+                        _view = _view[_n:]
                 finally:
                     _os.close(_fd)
                 info["local"] = str(dest)

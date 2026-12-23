@@ -123,12 +123,31 @@ async def gen_dir_symlink_and_dupes():
         assert res["ok"] is False and len(res["errors"]) == 2, res
     print("case-colliding manifest paths rejected OK")
 
+
+async def draft_dirty_gate():
+    import json, server
+    server._DRAFT_DIRTY["g"] = "test partial"
+    server.SESSION.generator_name = "g"
+    r = json.loads(await server.save_live())
+    assert r["ok"] is False and r.get("draft_dirty"), r
+    r = json.loads(await server.push_src("g", dry_run=False))
+    assert r["ok"] is False and r.get("draft_dirty"), r
+    r = json.loads(await server.push_all("g", dry_run=False))
+    assert r["ok"] is False and r.get("draft_dirty"), r
+    server._DRAFT_DIRTY.pop("g", None)
+    assert hasattr(server.pull, "__wrapped__") and hasattr(server.write_local, "__wrapped__")
+    b = BrowserSession.__new__(BrowserSession); b.collab_key = "SECRETKEY"
+    out = b._redact_obj({"a": ["https://x/?collab=SECRETKEY", {"b": "SECRETKEY"}]})
+    assert "SECRETKEY" not in str(out), out
+    print("draft-dirty gate + workspace serialization + nested redaction OK")
+
 async def main():
     await symlink_src_rejected()
     await failed_download_budget()
     await gen_dir_symlink_and_dupes()
     redaction()
     await push_serialized()
+    await draft_dirty_gate()
     readonly_registration()
     print("HARDENING TESTS PASSED")
 
