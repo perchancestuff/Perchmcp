@@ -160,10 +160,10 @@ class BrowserSession:
                 if sys_chromium:
                     kwargs["executable_path"] = sys_chromium
                     args += ['--disable-gpu', '--disable-dev-shm-usage']
-                    no_sandbox = bool(os.environ.get('TERMUX_VERSION') or os.path.exists('/data/data/com.termux') or os.environ.get('PERCH_NO_SANDBOX') == '1')
-                    if no_sandbox:
-                        args.append('--no-sandbox')
-                    kwargs['chromium_sandbox'] = not no_sandbox
+                no_sandbox = bool(os.environ.get('TERMUX_VERSION') or os.path.exists('/data/data/com.termux') or os.environ.get('PERCH_NO_SANDBOX') == '1')
+                if no_sandbox:
+                    args.append('--no-sandbox')
+                kwargs['chromium_sandbox'] = not no_sandbox
                 kwargs["args"] = args
             profile = self.workspace / f"profile-{cand}"
             profile.mkdir(parents=True, exist_ok=True)

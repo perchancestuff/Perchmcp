@@ -230,6 +230,8 @@ live with remote verification. The fork also caught a real perch bug
 
   Override the binary with `PERCH_BROWSER_PATH=/path/to/chromium`.
 
+Chromium runs with its sandbox on, including Playwright's bundled Chromium. On Termux it is disabled automatically, since the sandbox cannot work there. Some Linux setups, such as Docker running as root, also cannot start Chromium sandboxed; set `PERCH_NO_SANDBOX=1` there, knowing the browser runs other people's generator code while logged in to your account, so the sandbox is worth keeping wherever it works.
+
 ## Workspace layout
 
 ```
