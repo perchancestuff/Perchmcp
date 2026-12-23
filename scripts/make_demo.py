@@ -15,7 +15,7 @@ DEMOS = {
         ('agent: patch_local(...)  ->  push_all("perch-reader")', "#79c0ff"),
         ("  applied: True   live at perchance.org/perch-reader", "#7ee787"),
         ("", "#c9d1d9"),
-        ("72 tools. Pull, edit, push live, save, generate.", "#ffa657"),
+        ("78 tools. Pull, edit, push live, save, generate.", "#ffa657"),
     ],
     "assets/demo-live.gif": [
         ('agent: start("my-generator")', "#79c0ff"),

@@ -7,6 +7,7 @@ build/
 .perchance-workspace/
 .perchance-browser/
 *.png
+!assets/banner.png
 .pytest_cache/
 .ruff_cache/
 .env
