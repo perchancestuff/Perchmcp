@@ -42,6 +42,11 @@ USER_AGENT = (
 )
 
 
+class _DownloadError(ValueError):
+    def __init__(self, msg, received=0):
+        super().__init__(msg)
+        self.received = received
+
 class PerchanceAPI:
     """Browser-free access to generator source."""
 
@@ -100,11 +105,16 @@ class PerchanceAPI:
                 if r.status_code != 200:
                     return r.status_code, b""
                 chunks, total = [], 0
-                async for chunk in r.aiter_bytes():
-                    total += len(chunk)
-                    if total > cap:
-                        raise ValueError(f"download exceeds {cap} byte cap")
-                    chunks.append(chunk)
+                try:
+                    async for chunk in r.aiter_bytes():
+                        total += len(chunk)
+                        if total > cap:
+                            raise _DownloadError(f"download exceeds {cap} byte cap", total)
+                        chunks.append(chunk)
+                except _DownloadError:
+                    raise
+                except Exception as e:
+                    raise _DownloadError(str(e), total) from e
                 return 200, b"".join(chunks)
         raise ValueError("too many redirects")
 
@@ -263,17 +273,25 @@ class PerchanceAPI:
                 for _path, _text in _panes:
                     _path.with_suffix(_path.suffix + ".tmp").replace(_path)
             except Exception as e:
+                _rb_failed = []
                 for _path, _old in _orig.items():
                     try:
                         if _old is None:
                             _path.unlink(missing_ok=True)
                         else:
                             _path.write_bytes(_old)
+                    except Exception as _re:
+                        _rb_failed.append(f"{_path.name}: {_re}")
+                    try:
                         _path.with_suffix(_path.suffix + ".tmp").unlink(missing_ok=True)
                     except Exception:
                         pass
                 result["ok"] = False
-                result["error"] = f"pane write failed, rolled back: {e}"
+                result["error"] = f"pane write failed: {e}" + (
+                    "; ROLLBACK FAILED for " + ", ".join(_rb_failed)
+                    if _rb_failed else "; rolled back")
+                if _rb_failed:
+                    result["rollback_failed"] = _rb_failed
                 return result
 
             result["files"] = {
@@ -315,8 +333,15 @@ class PerchanceAPI:
         budget = [0]  # reserved actual bytes, cap 200MB
         async def one(path, entry):
             pp = PurePosixPath(path)
-            if pp.is_absolute() or ".." in pp.parts or chr(92) in path or not pp.parts:
+            if pp.is_absolute() or ".." in pp.parts or chr(92) in path or not pp.parts \
+                    or ":" in pp.parts[0]:
                 return path, None, "unsafe path rejected"
+            if gen_dir is not None:
+                _cur = gen_dir
+                for _part in ("src",) + pp.parts:
+                    _cur = _cur / _part
+                    if _cur.is_symlink():
+                        return path, None, f"symlink in src path rejected: {_part}"
             key = (entry or {}).get("key")
             if not key or "/" in str(key) or ".." in str(key):
                 return path, None, "missing/unsafe key"
@@ -339,7 +364,7 @@ class PerchanceAPI:
                         budget[0] -= reserve
                         return path, None, f"uploads HTTP {status}"
                 except Exception as e:
-                    budget[0] -= reserve
+                    budget[0] -= reserve - min(reserve, getattr(e, "received", 0))
                     return path, None, str(e)
                 budget[0] -= reserve - len(content)
             expected = (entry or {}).get("size")
@@ -358,7 +383,7 @@ class PerchanceAPI:
                 *(one(p, e) for p, e in sorted(manifest.items()))):
             if err: errors[path] = err
             else: files[path] = info
-        if cache_path:
+        if cache_path and not cache_path.is_symlink():
             cache_path.write_text(_json.dumps(
                 {p: i["key"] for p, i in files.items()}, indent=1))
         stale: list[str] = []

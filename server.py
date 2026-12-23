@@ -61,11 +61,12 @@ mcp = FastMCP(
 
 # Tool profiles: --read-only / PERCH_READ_ONLY=1 registers browser-free reads
 # only, so an agent inspecting a stranger's generator has no eval_js, no
-# writes, and no logged-in browser to abuse. --profile core|live|full
+# remote writes, and no logged-in browser to abuse. pull and auto-pulling
+# read tools still write the local workspace copy; force is stripped. --profile core|live|full
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history audit_publish".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
@@ -102,6 +103,10 @@ API = PerchanceAPI()
 DSL = PerchanceDSL()
 SESSION = BrowserSession(engine="firefox", headed=False, workspace=Path.cwd() / ".perchance-browser")
 EDITOR = LiveEditor(SESSION, WORKSPACE)
+
+_PUSH_LOCKS: dict = {}
+def _push_lock(name: str):
+    return _PUSH_LOCKS.setdefault(name, asyncio.Lock())
 
 
 def _ok(**kwargs: Any) -> str:
@@ -156,13 +161,24 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
                                                   else "no baseline (pre-check workspace)"})
             src_dir = gen / "src"
             if include_src and src_dir.is_dir():
+                _m = await API._fetch_src_manifest(name)
+                remote_src = (set((_m.get("manifest") or {}).keys())
+                              if _m.get("ok") else None)
                 for f in sorted(src_dir.rglob("*")):
                     if not f.is_file(): continue
                     rel = f.relative_to(gen).as_posix()
+                    if f.is_symlink():
+                        conflicts.append({"file": rel,
+                                          "baseline": "symlink in src/, pull refuses to write through it"})
+                        continue
                     lhash = hashlib.sha256(f.read_bytes()).hexdigest()
                     if rel in baseline and baseline[rel] != lhash:
                         conflicts.append({"file": rel, "local_sha256": lhash[:16],
                                           "baseline": "edited since last pull, pull may overwrite"})
+                    elif rel not in baseline and (remote_src is None
+                            or f.relative_to(src_dir).as_posix() in remote_src):
+                        conflicts.append({"file": rel, "local_sha256": lhash[:16],
+                                          "baseline": "no baseline, remote has this src file, pull may overwrite"})
             if conflicts:
                 return json.dumps({"ok": False, "conflict": True, "name": name,
                     "conflicts": conflicts,
@@ -172,16 +188,30 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
         result = await API.pull(name, WORKSPACE.root, write_files=write_files, include_src=include_src)
         if write_files and result.get("ok"):
             files = {}
+            if baseline_path.is_file():
+                try: files = json.loads(baseline_path.read_text()).get("files", {})
+                except Exception: files = {}
             for rel in ("main.pjs", "index.html"):
                 f = gen / rel
                 if f.is_file(): files[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
-            src_dir = gen / "src"
-            if src_dir.is_dir():
-                for f in sorted(src_dir.rglob("*")):
-                    if f.is_file():
-                        files[f.relative_to(gen).as_posix()] = \
-                            hashlib.sha256(f.read_bytes()).hexdigest()
-            baseline_path.write_text(json.dumps({"files": files}, indent=2))
+            if include_src:
+                # Baseline src entries = exactly what this pull fetched (key
+                # cache), never local-only files that happen to sit in src/.
+                _cache = gen / ".perch-src-keys.json"
+                _keys = []
+                if _cache.is_file() and not _cache.is_symlink():
+                    try: _keys = list(json.loads(_cache.read_text()).keys())
+                    except Exception: _keys = []
+                files = {k: v for k, v in files.items()
+                         if not k.startswith("src/") or k[4:] in _keys}
+                for _rel in _keys:
+                    if ".." in _rel.split("/") or chr(92) in _rel: continue
+                    f = gen.joinpath("src", *_rel.split("/"))
+                    if f.is_file() and not f.is_symlink():
+                        files[f"src/{_rel}"] = hashlib.sha256(f.read_bytes()).hexdigest()
+            _tmp = baseline_path.with_suffix(".json.tmp")
+            _tmp.write_text(json.dumps({"files": files}, indent=2))
+            _tmp.replace(baseline_path)
             result["baseline_files"] = len(files)
         result["ms"] = int((time.perf_counter() - t0) * 1000)
         return json.dumps(result, ensure_ascii=False, indent=2)
@@ -259,7 +289,7 @@ async def read_local(name: Annotated[str, Field(description='Generator name, the
         return _err(str(e))
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def outline(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model", limit: Annotated[int, Field(description='Maximum number of lines or items to return')] = 200) -> str:
     """
     DSL-aware outline of lists/imports in main.pjs (or raw structure for HTML).
@@ -285,7 +315,7 @@ async def outline(name: Annotated[str, Field(description='Generator name, the <n
         return _err(str(e))
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def analyze_lists(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """Analyze main.pjs list structure: empty lists, item weights, undefined [references], and duplicate names. Read-only, auto-pulls the generator if not in the workspace. Use outline for a quick map, find_list for one list's contents."""
     try:
@@ -299,7 +329,7 @@ async def analyze_lists(name: Annotated[str, Field(description='Generator name, 
         return _err(str(e))
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def audit_age_gate(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """Audit a generator's 18+ age gate: runs first, explicit confirm, stored attestation, leave path, fail-closed, tamper re-check, expiry, clean $meta, content not embedded in source. Follows gate-named imports and audits their source too. Read-only, auto-pulls if missing. A client-side gate is a self-declaration barrier, not age verification; use analyze_lists for list structure instead."""
     try:
@@ -319,7 +349,7 @@ async def audit_age_gate(name: Annotated[str, Field(description='Generator name,
     except Exception as e:
         return _err(str(e))
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def audit_publish(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')]) -> str:
     """Pre-publish checklist for a generator: $meta title/description/tags/image, TODO markers, console.log, hardcoded secrets, and an age gate if adult signals are present. Read-only, auto-pulls if missing, follows gate-named imports. Use before sharing publicly; audit_age_gate for the deep gate check, analyze_lists for list structure."""
     try:
@@ -368,7 +398,7 @@ async def snapshot_generator(name: Annotated[str, Field(description='Generator n
     except Exception as e:
         return _err(str(e))
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def grep_source(
     name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
     pattern: Annotated[str, Field(description='Regex pattern to search for')],
@@ -389,7 +419,7 @@ async def grep_source(
         return _err(str(e))
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def find_list(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], list_name: Annotated[str, Field(description='Name of a list defined in main.pjs')]) -> str:
     """Return the line range and items of one named list in main.pjs from the local workspace, auto-pulling the generator first if missing. Read-only. Use outline to see all lists, grep_source to search raw text, edit_list to change the items."""
     try:
@@ -682,13 +712,15 @@ def _write_baseline(gen_dir: Path) -> int:
         if f.is_file():
             files[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
     src_dir = gen_dir / "src"
-    if src_dir.is_dir():
+    if src_dir.is_dir() and not src_dir.is_symlink():
         for f in sorted(src_dir.rglob("*")):
-            if f.is_file():
+            if f.is_file() and not f.is_symlink():
                 files[f.relative_to(gen_dir).as_posix()] = \
                     hashlib.sha256(f.read_bytes()).hexdigest()
-    (gen_dir / ".perch-baseline.json").write_text(
-        json.dumps({"files": files}, indent=2))
+    _bp = gen_dir / ".perch-baseline.json"
+    _tmp = _bp.with_suffix(".json.tmp")
+    _tmp.write_text(json.dumps({"files": files}, indent=2))
+    _tmp.replace(_bp)
     return len(files)
 
 def _safe_upload_path(path: str) -> Path:
@@ -799,6 +831,13 @@ async def move_src_live(old_path: Annotated[str, Field(description='Current file
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def push_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True) -> str:
+    """Sync local src/ up to the generator. Serialized per generator; see push_all for panes+src in one plan."""
+    if dry_run:
+        return await _push_src_impl(name, dry_run, delete, save)
+    async with _push_lock(name):
+        return await _push_src_impl(name, dry_run, delete, save)
+
+async def _push_src_impl(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True) -> str:
     """Sync local .perchance-workspace/<name>/src/ up to the generator.
 
     Diffs local files against the saved srcManifest (browser-free):
@@ -908,6 +947,13 @@ async def diff_src(name: Annotated[str, Field(description='Generator name, the <
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False, panes_only: Annotated[bool, Field(description='Push panes only, leave remote src/ untouched (used by undo)')] = False) -> str:
+    """Sync panes + src/ from workspace to generator in one reviewed plan, serialized per generator so concurrent pushes cannot interleave. dry_run=true (default) only reports; applying needs a live session on this generator, refuses on baseline divergence unless force=true, deletes remote src only with delete=true, and ok=false if post-save verification fails."""
+    if dry_run:
+        return await _push_all_impl(name, dry_run, delete, force, panes_only)
+    async with _push_lock(name):
+        return await _push_all_impl(name, dry_run, delete, force, panes_only)
+
+async def _push_all_impl(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False, panes_only: Annotated[bool, Field(description='Push panes only, leave remote src/ untouched (used by undo)')] = False) -> str:
     """Sync panes + src/ from workspace to generator in one reviewed plan.
 
     Panes: local main.pjs/index.html vs remote (sha256 + unified diff).
@@ -987,9 +1033,15 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
                         + ("; src deletes also need delete=true."
                            if src_plan.get("deletes") and not delete else "."))
     if not changed_panes and not src_work:
-        _write_baseline(gen_dir)
-        return _ok(name=name, dry_run=False, applied=False, plan=plan,
-                   note="Nothing to push. Baseline synced to current state.")
+        if not panes_only and not (src_plan.get("deletes") and not delete):
+            _write_baseline(gen_dir)
+            _note = "Nothing to push. Baseline synced to current state."
+        else:
+            _note = ("Nothing to push. Baseline left as-is: "
+                     + ("panes_only push." if panes_only else
+                        "remote src files missing locally and delete=false, "
+                        "so local state may be an incomplete pull."))
+        return _ok(name=name, dry_run=False, applied=False, plan=plan, note=_note)
     if diverged and not force:
         return _err("Remote diverged from pull baseline; push would "
                     "overwrite browser edits since pull. pull to inspect, "
@@ -1003,7 +1055,7 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
         # Src first (draft init can revert unsaved pane edits), panes next,
     # then exactly one save for both.
     (gen_dir / "src").mkdir(parents=True, exist_ok=True)
-    src_res = json.loads(await push_src(name, dry_run=False, delete=delete,
+    src_res = json.loads(await _push_src_impl(name, dry_run=False, delete=delete,
                                         save=False)) if src_work else {
         "ok": True, "applied": False}
     if not src_res.get("ok"):
@@ -1051,12 +1103,18 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
         baseline_files = _write_baseline(gen_dir)
     else:
         baseline_files = None
-    return _ok(name=name, dry_run=False, applied=True, plan=plan,
-               baseline_files=baseline_files,
-               pane_results=pane_results, src=src_res, save=save_res,
-               verified_panes=verified_panes, verified_src=verified_src,
-               verified=bool(verified_panes and verified_src), history_snapshot=snap["id"],
-                   note="undo restores the pre-push state")
+    _verified = bool(verified_panes and verified_src)
+    _payload = dict(name=name, dry_run=False, applied=True, plan=plan,
+                    baseline_files=baseline_files,
+                    pane_results=pane_results, src=src_res, save=save_res,
+                    verified_panes=verified_panes, verified_src=verified_src,
+                    verified=_verified, history_snapshot=snap["id"],
+                    note="undo restores the pre-push state")
+    if not _verified:
+        return _err("Push applied and saved but verification failed; "
+                    "baseline not advanced. Re-pull or diff before pushing again.",
+                    **_payload)
+    return _ok(**_payload)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -1112,7 +1170,7 @@ async def undo(name: Annotated[str, Field(description='Generator name, the <name
     restored = WORKSPACE.restore_history(name, target["id"])
     if SESSION.running and SESSION.generator_name == name:
         pushed = json.loads(await push_all(name, dry_run=False, force=True, panes_only=True))
-        if not pushed.get("ok"):
+        if not pushed.get("ok") or not pushed.get("verified"):
             return _err("Workspace restored but pane push failed; remote unchanged or partly written, check pushed.", restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)
         return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)
     return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=False,

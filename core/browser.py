@@ -130,7 +130,7 @@ class BrowserSession:
             return {
                 "ok": False,
                 "error": "playwright not installed. Run: pip install playwright && playwright install firefox",
-                "detail": str(e),
+                "detail": self._redact(str(e)),
             }
 
         if os.path.isdir("/data/data/com.termux/files/usr"):
@@ -180,7 +180,7 @@ class BrowserSession:
                 self._context = await launcher.launch_persistent_context(str(profile), **kwargs)
                 self._browser = None
             except Exception as e:
-                errors.append(f"{cand}: {e}"); continue
+                errors.append(f"{cand}: {self._redact(str(e))}"); continue
             self.engine, self._launch_errors, launched = cand, errors, True
             break
         if not launched:
@@ -199,7 +199,7 @@ class BrowserSession:
                 pass
         except Exception as e:
             await self.stop()
-            return {"ok": False, "error": f"Failed to create page ({self.engine}): {e}"}
+            return {"ok": False, "error": f"Failed to create page ({self.engine}): {self._redact(str(e))}"}
 
         # Build editor URL
         fragment = "edit"
@@ -212,14 +212,14 @@ class BrowserSession:
             # Wait for editor-ish signals
             await self._wait_for_editor(timeout_ms=45_000)
         except Exception as e:
-            self.last_error = str(e)
+            self.last_error = self._redact(str(e))
             # Still mark as started so status/recovery tools work
             self.generator_name = name
             self.collab_key = collab_key
             self.started_at = time.time()
             return {
                 "ok": False,
-                "error": f"Navigation/editor load issue: {e}",
+                "error": f"Navigation/editor load issue: {self._redact(str(e))}",
                 "url": self._redact(url),
                 "engine": self.engine,
                 "headed": self.headed,
@@ -281,18 +281,18 @@ class BrowserSession:
                 loc = {}
             self.console_log.append({
                 "ts": time.time(), "type": msg.type,
-                "text": str(msg.text)[:2000],
-                "url": loc.get("url"), "line": loc.get("lineNumber"),
+                "text": self._redact(str(msg.text))[:2000],
+                "url": self._redact(loc.get("url") or "") or None, "line": loc.get("lineNumber"),
             })
             del self.console_log[:-500]
 
         def on_pageerror(err: Any) -> None:
-            self.page_errors.append({"ts": time.time(), "error": str(err)[:2000]})
+            self.page_errors.append({"ts": time.time(), "error": self._redact(str(err))[:2000]})
             del self.page_errors[:-500]
 
         def on_requestfailed(req: Any) -> None:
             self.page_errors.append({
-                "ts": time.time(), "error": f"requestfailed: {req.url} {req.failure}",
+                "ts": time.time(), "error": self._redact(f"requestfailed: {req.url} {req.failure}"),
             })
             del self.page_errors[:-500]
 
@@ -322,12 +322,12 @@ class BrowserSession:
                 try:
                     await obj.close()
                 except Exception as e:
-                    errors.append(f"{name}: {e}")
+                    errors.append(f"{name}: {self._redact(str(e))}")
         if self._playwright is not None:
             try:
                 await self._playwright.stop()
             except Exception as e:
-                errors.append(f"playwright: {e}")
+                errors.append(f"playwright: {self._redact(str(e))}")
 
         self._page = None
         self._context = None
@@ -370,7 +370,7 @@ class BrowserSession:
                 ("just a moment","checking your browser","verify you are human"))
             )
         except Exception as e:
-            base["probe_error"] = str(e)
+            base["probe_error"] = self._redact(str(e))
         return base
 
     async def evaluate(self, js: str, *, frame: str = "page") -> dict[str, Any]:
@@ -400,7 +400,7 @@ class BrowserSession:
         except Exception as e:
             return {
                 "ok": False,
-                "error": str(e),
+                "error": self._redact(str(e)),
                 "frame": frame,
                 "ms": int((time.perf_counter() - t0) * 1000),
             }
@@ -432,7 +432,7 @@ class BrowserSession:
                 await self._page.screenshot(path=str(path), full_page=full_page)
             return {"ok": True, "path": str(path), "what": what}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": self._redact(str(e))}
 
     async def click(self, selector: str, *, nth: int = 0, timeout: int = 10_000) -> dict[str, Any]:
         if not self.running:
@@ -443,7 +443,7 @@ class BrowserSession:
             await loc.nth(nth).click(timeout=timeout)
             return {"ok": True, "selector": selector, "nth": nth}
         except Exception as e:
-            return {"ok": False, "error": str(e), "selector": selector}
+            return {"ok": False, "error": self._redact(str(e)), "selector": selector}
 
     async def hover(self, selector: str, *, nth: int = 0, timeout: int = 10_000) -> dict[str, Any]:
         if not self.running:
@@ -453,7 +453,7 @@ class BrowserSession:
             await self._page.locator(selector).nth(nth).hover(timeout=timeout)
             return {"ok": True, "selector": selector, "nth": nth}
         except Exception as e:
-            return {"ok": False, "error": str(e), "selector": selector}
+            return {"ok": False, "error": self._redact(str(e)), "selector": selector}
 
     async def type_text(
         self,
@@ -474,7 +474,7 @@ class BrowserSession:
                 await loc.type(text, timeout=timeout)
             return {"ok": True, "selector": selector, "length": len(text)}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": self._redact(str(e))}
 
     async def insert_text(self, selector: str, text: str, *, nth: int = 0) -> dict[str, Any]:
         """Click element, select all, insert text as real keyboard input (CM6-safe)."""
@@ -494,7 +494,7 @@ class BrowserSession:
                 }""", [selector, nth, text])
             return {"ok": True, "method": "paste-event", "length": len(text)}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": self._redact(str(e))}
 
     def _get_page(self):
         for attr in ("page", "_page", "browser_page"):
@@ -546,7 +546,7 @@ class BrowserSession:
             await page.keyboard.press(key)
             return {"ok": True, "key": key, "selector": selector}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": self._redact(str(e))}
 
     async def set_viewport(self, width: int, height: int) -> dict[str, Any]:
         page = self._get_page()
@@ -556,7 +556,7 @@ class BrowserSession:
             await page.set_viewport_size({"width": int(width), "height": int(height)})
             return {"ok": True, "width": int(width), "height": int(height)}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": self._redact(str(e))}
 
     async def wait(self, *, selector: str | None = None, ms: int = 0,
                    text: str | None = None, timeout: int = 15_000) -> dict[str, Any]:
@@ -575,7 +575,7 @@ class BrowserSession:
             await page.wait_for_timeout(int(ms))
             return {"ok": True, "waited_ms": int(ms)}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": self._redact(str(e))}
 
     async def navigate(self, url: str) -> dict[str, Any]:
         if not self.running:
@@ -592,7 +592,7 @@ class BrowserSession:
             await self._page.goto(url, wait_until="domcontentloaded", timeout=60_000)
             return {"ok": True, "url": self._redact(self._page.url)}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": self._redact(str(e))}
 
     async def content(self) -> dict[str, Any]:
         if not self.running:
@@ -602,4 +602,4 @@ class BrowserSession:
             html = await self._page.content()
             return {"ok": True, "length": len(html), "html_preview": html[:2000]}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": self._redact(str(e))}
