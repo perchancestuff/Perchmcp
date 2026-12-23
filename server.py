@@ -132,7 +132,7 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
     if _READONLY: force=False
     t0 = time.perf_counter()
     try:
-        gen = WORKSPACE.root / name
+        gen = _gen_dir(name)
         baseline_path = gen / ".perch-baseline.json"
         if write_files and not force and gen.is_dir():
             baseline = {}
@@ -670,8 +670,26 @@ async def delete_src_live(path: Annotated[str, Field(description='File path, rel
     return json.dumps(await EDITOR.delete_src_live(path, save=save), ensure_ascii=False, indent=2)
 
 
+def _validate_gen_name(name: str) -> str:
+    if not name or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in name):
+        raise ValueError(f"bad generator name: {name!r}")
+    return name
+
+def _gen_dir(name: str) -> Path:
+    return (WORKSPACE.root / _validate_gen_name(name)).resolve()
+
+def _safe_upload_path(path: str) -> Path:
+    fp = Path(path).expanduser()
+    if not fp.is_absolute():
+        fp = WORKSPACE.root / fp
+    fp = fp.resolve()
+    root = WORKSPACE.root.resolve()
+    if root not in fp.parents:
+        raise ValueError(f"upload path outside workspace: {path}")
+    return fp
+
 def _safe_gen_path(name: str, path: str) -> Path:
-    gen = (WORKSPACE.root / name).resolve()
+    gen = _gen_dir(name)
     fp = (gen / path).resolve()
     if gen not in fp.parents and fp != gen:
         raise ValueError(f"path escapes workspace: {path}")
@@ -777,7 +795,7 @@ async def push_src(name: Annotated[str, Field(description='Generator name, the <
     to the draft, then one save_live, then the manifest is re-checked.
     Remote files missing locally are deleted only with delete=true.
      src/ only. Not push_all, which also syncs panes; not save_live, which saves the live editor state."""
-    src_dir = WORKSPACE.root / name / "src"
+    src_dir = _gen_dir(name) / "src"
     if not src_dir.is_dir():
         return _err(f"No local src dir: {src_dir}. Run pull first, or create it.")
     local: dict[str, dict[str, Any]] = {}
@@ -862,7 +880,7 @@ async def diff_src(name: Annotated[str, Field(description='Generator name, the <
     Same plan push_src would apply: adds / changed / unchanged / deletes.
     Missing local src/ counts as empty (everything remote = deletes).
      src/ files vs server. Not diff_local, which diffs a pane against proposed content."""
-    src_dir = WORKSPACE.root / name / "src"
+    src_dir = _gen_dir(name) / "src"
     if src_dir.is_dir():
         plan = json.loads(await push_src(name, dry_run=True))
         return _ok(name=name, diff=plan.get("plan"), note=plan.get("note")) \
@@ -886,7 +904,7 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
     total, then remote panes + manifest re-verified. Remote src files
     missing locally are deleted only with delete=true.
      Panes plus src/ from workspace. Not push_src (src/ only), not save_live (saves live editor, not workspace)."""
-    gen_dir = WORKSPACE.root / name
+    gen_dir = _gen_dir(name)
     local_panes = {}
     for pane, fname in (("model", "main.pjs"), ("output", "index.html")):
         f = gen_dir / fname
@@ -1004,7 +1022,7 @@ async def undo(name: Annotated[str, Field(description='Generator name, the <name
     if steps < 1 or steps > len(snaps):
         return _err(f"steps={steps} out of range; {len(snaps)} snapshot(s) available.", snapshots=[x["id"] for x in snaps])
     target = snaps[steps - 1]
-    gen_dir = WORKSPACE.root / name
+    gen_dir = _gen_dir(name)
     cur_m = (gen_dir / "main.pjs").read_text(encoding="utf-8") if (gen_dir / "main.pjs").is_file() else ""
     cur_o = (gen_dir / "index.html").read_text(encoding="utf-8") if (gen_dir / "index.html").is_file() else ""
     snap_dir = gen_dir / ".history" / target["id"]
@@ -1327,7 +1345,7 @@ async def generate_image(prompt: Annotated[str, Field(description='Image generat
         return _err("Plugin returned no dataUrl", inputs=r.get("inputs"))
     raw = base64.b64decode(data_url.split(",", 1)[1])
     name = SESSION.generator_name or "unknown"
-    out_dir = WORKSPACE.root / name / "generated"
+    out_dir = _gen_dir(name) / "generated"
     out_dir.mkdir(parents=True, exist_ok=True)
     fname = filename or f"img_{int(time.time())}.png"
     if Path(fname).name != fname:
@@ -1393,7 +1411,10 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
     if expires not in spans:
         return _err(f"expires must be one of {sorted(spans)}")
     if path:
-        fp = Path(path).expanduser()
+        try:
+            fp = _safe_upload_path(path)
+        except ValueError as e:
+            return _err(str(e))
         if not fp.is_file():
             return _err(f"no such file: {path}")
         data = fp.read_bytes()
@@ -1457,7 +1478,10 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def delete_upload(deletion_url: Annotated[str, Field(description='Deletion URL returned when the file was uploaded')]) -> str:
     """Delete a Perchance upload via its deletion_url (within 3 days of upload)."""
-    if "perchance" not in deletion_url and "uploads.dev" not in deletion_url:
+    from urllib.parse import urlparse
+    _u = urlparse(deletion_url)
+    _host = (_u.hostname or "").lower()
+    if _u.scheme != "https" or not (_host == "perchance.org" or _host.endswith(".perchance.org") or _host == "uploads.dev" or _host.endswith(".uploads.dev")):
         return _err("deletion_url does not look like a Perchance upload URL")
     js = f"""async () => {{
       const r = await fetch({json.dumps(deletion_url)});
@@ -1734,7 +1758,7 @@ async def stale_check(name: Annotated[str, Field(description='Generator name; em
         names = [name] if name else WORKSPACE.list_generators()
         results = []
         for gen_name in names:
-            gen = WORKSPACE.root / gen_name
+            gen = _gen_dir(gen_name)
             baseline = {}
             bp = gen / ".perch-baseline.json"
             if bp.is_file():
@@ -1875,7 +1899,7 @@ async def upload_public(
         return _err("Give exactly one of path / content")
     try:
         if path:
-            fp = Path(path).expanduser()
+            fp = _safe_upload_path(path)
             data, name = fp.read_bytes(), filename or fp.name
         else:
             data, name = content.encode(), filename or "file.txt"
