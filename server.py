@@ -802,15 +802,15 @@ async def delete_src_live(path: Annotated[str, Field(description='File path, rel
 def _gen_dir(name: str) -> Path:
     return WORKSPACE.path_for(name).resolve()
 
-def _write_baseline(gen_dir: Path, preserve: dict | None = None) -> int:
+def _write_baseline(gen_dir: Path, preserve: dict | None = None, files_override: dict | None = None) -> int:
     """Record current workspace file hashes as the pull/push baseline."""
-    files = {}
-    for rel in ("main.pjs", "index.html"):
+    files = dict(files_override) if files_override is not None else {}
+    for rel in (() if files_override is not None else ("main.pjs", "index.html")):
         f = gen_dir / rel
         if f.is_file():
             files[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
     src_dir = gen_dir / "src"
-    if src_dir.is_dir() and not src_dir.is_symlink():
+    if files_override is None and src_dir.is_dir() and not src_dir.is_symlink():
         for f in sorted(src_dir.rglob("*")):
             if f.is_file() and not f.is_symlink():
                 files[f.relative_to(gen_dir).as_posix()] = \
@@ -946,7 +946,7 @@ async def push_src(name: Annotated[str, Field(description='Generator name, the <
             return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff_src/pull, or save_live force=true to accept the draft as-is. A src-only push does not clear a panes-dirty flag.", draft_dirty=True)
         return await _push_src_impl(name, dry_run, delete, save)
 
-async def _push_src_impl(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True) -> str:
+async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=None) -> str:
     """Sync local .perchance-workspace/<name>/src/ up to the generator.
 
     Diffs local files against the saved srcManifest (browser-free):
@@ -956,18 +956,24 @@ async def _push_src_impl(name: Annotated[str, Field(description='Generator name,
     to the draft, then one save_live, then the manifest is re-checked.
     Remote files missing locally are deleted only with delete=true.
      src/ only. Not push_all, which also syncs panes; not save_live, which saves the live editor state."""
-    src_dir = _gen_dir(name) / "src"
-    if not src_dir.is_dir():
-        return _err(f"No local src dir: {src_dir}. Run pull first, or create it.")
     local: dict[str, dict[str, Any]] = {}
-    for f in sorted(src_dir.rglob("*")):
-        if f.is_symlink():
-            return _err(f"Symlink in src dir not supported: {f}")
-        if f.is_file():
-            data = f.read_bytes()
-            local[f.relative_to(src_dir).as_posix()] = {
-                "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                "data": data}
+    if payload is not None:  # immutable staged bytes; workspace never read
+        for rel in sorted(payload):
+            if rel.startswith("src/"):
+                data=payload[rel]
+                local[rel[4:]]={"size":len(data),"sha256":hashlib.sha256(data).hexdigest(),"data":data}
+    else:
+        src_dir = _gen_dir(name) / "src"
+        if not src_dir.is_dir():
+            return _err(f"No local src dir: {src_dir}. Run pull first, or create it.")
+        for f in sorted(src_dir.rglob("*")):
+            if f.is_symlink():
+                return _err(f"Symlink in src dir not supported: {f}")
+            if f.is_file():
+                data = f.read_bytes()
+                local[f.relative_to(src_dir).as_posix()] = {
+                    "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                    "data": data}
     remote_res = await API.list_src(name)
     if not remote_res.get("ok"):
         return _err("Could not read saved srcManifest", remote=remote_res)
@@ -1073,7 +1079,7 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
             return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff/pull, or save_live force=true to accept the draft as-is. A panes_only push does not clear a src-dirty flag.", draft_dirty=True)
         return await _push_all_impl(name, dry_run, delete, force, panes_only)
 
-async def _push_all_impl(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False, panes_only: Annotated[bool, Field(description='Push panes only, leave remote src/ untouched (used by undo)')] = False) -> str:
+async def _push_all_impl(name, dry_run=True, delete=False, force=False, panes_only=False, payload=None) -> str:
     """Sync panes + src/ from workspace to generator in one reviewed plan.
 
     Panes: local main.pjs/index.html vs remote (sha256 + unified diff).
@@ -1088,6 +1094,10 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
     gen_dir = _gen_dir(name)
     local_panes = {}
     for pane, fname in (("model", "main.pjs"), ("output", "index.html")):
+        if payload is not None:
+            if fname not in payload: return _err(f"Staged payload missing {fname}")
+            local_panes[pane] = payload[fname].decode("utf-8")
+            continue
         f = gen_dir / fname
         if not f.is_file():
             return _err(f"No local {fname} for '{name}'. Run pull first.")
@@ -1109,7 +1119,11 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
             "local_lines": loc.count("\n") + (1 if loc else 0),
             "remote_lines": rem.count("\n") + (1 if rem else 0),
             "diff": diff[:200], "diff_truncated": len(diff) > 200}
-    src_diff = json.loads(await diff_src(name))
+    if payload is not None:
+        _sd = json.loads(await _push_src_impl(name, dry_run=True, payload=payload))
+        src_diff = {"ok": True, "diff": _sd.get("plan")} if _sd.get("ok") else _sd
+    else:
+        src_diff = json.loads(await diff_src(name))
     if not src_diff.get("ok"):
         return json.dumps(src_diff, ensure_ascii=False, indent=2)
     plan = {"panes": pane_plan, "src": src_diff.get("diff")}
@@ -1154,7 +1168,7 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
                            if src_plan.get("deletes") and not delete else "."))
     if not changed_panes and not src_work:
         if not panes_only and not (src_plan.get("deletes") and not delete):
-            _write_baseline(gen_dir)
+            _write_baseline(gen_dir, files_override={k:hashlib.sha256(v).hexdigest() for k,v in payload.items()} if payload is not None else None)
             _note = "Nothing to push. Baseline synced to current state."
         else:
             _note = ("Nothing to push. Baseline left as-is: "
@@ -1176,7 +1190,7 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
     # then exactly one save for both.
     (gen_dir / "src").mkdir(parents=True, exist_ok=True)
     src_res = json.loads(await _push_src_impl(name, dry_run=False, delete=delete,
-                                        save=False)) if src_work else {
+                                        save=False, payload=payload)) if src_work else {
         "ok": True, "applied": False}
     if not src_res.get("ok"):
         _mark_dirty(name, "src", "push_src failed inside push_all")
@@ -1215,7 +1229,7 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
     if verified_src and not panes_only and local_src:
         for _k in local_src:  # M1: remote bytes must hash-match local bytes
             _remote = await API.fetch_src_file(name, _k)
-            _local_sha = hashlib.sha256((gen_dir / "src" / _k).read_bytes()).hexdigest()
+            _local_sha = hashlib.sha256(payload[f"src/{_k}"]).hexdigest() if payload is not None else hashlib.sha256((gen_dir / "src" / _k).read_bytes()).hexdigest()
             if not _remote.get("ok") or _remote.get("sha256") != _local_sha:
                 verified_src = False
                 break
@@ -1243,7 +1257,7 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
                 _preserve = {f"src/{d}": _old[f"src/{d}"]
                              for d in src_plan["deletes"]
                              if f"src/{d}" in _old}
-        baseline_files = _write_baseline(gen_dir, preserve=_preserve)
+        baseline_files = _write_baseline(gen_dir, preserve=_preserve, files_override={k:hashlib.sha256(v).hexdigest() for k,v in payload.items()} if payload is not None else None)
     else:
         baseline_files = None
     _verified = bool(verified_panes and verified_src)
@@ -2343,12 +2357,31 @@ async def generator_release_prepare(name: Annotated[str, Field(description='Exis
                 if _sha(dest.read_bytes())!=remote_hashes[rel]: return _err(f"snapshot verify failed {rel}")
             snap.mkdir(parents=True,exist_ok=True)
             (snap/"check-report.json").write_bytes(report_bytes)
+            gen=WORKSPACE.gen_dir(name)
+            for rel,h in local.items():
+                data=(gen/rel).read_bytes()
+                if _sha(data)!=h: return _err(f"local {rel} changed while staging; prepare again")
+                dest=(snap/"local"/rel).resolve()
+                if snap.resolve() not in dest.parents: return _err(f"unsafe staged path {rel}")
+                dest.parent.mkdir(parents=True,exist_ok=True); dest.write_bytes(data)
+                if _sha(dest.read_bytes())!=h: return _err(f"staged verify failed {rel}")
+            shot_hashes={}
+            shots=(check.get("stages") or {}).get("screenshots") or {}
+            for label in ("desktop","mobile"):
+                sp=shots.get(label)
+                if isinstance(sp,str) and Path(sp).is_file():
+                    data=Path(sp).read_bytes()
+                    (snap/"shots").mkdir(parents=True,exist_ok=True)
+                    (snap/"shots"/f"{label}.png").write_bytes(data)
+                    shot_hashes[label]=_sha(data)
+                elif visual:
+                    return _err(f"visual release but {label} screenshot evidence missing; prepare again")
             record={"release_id":release_id,"generator":name,"state":"prepared","visual":visual,
                     "prepared_at":time.time(),"remote_version":version,
                     "local_hashes":local,"remote_hashes":remote_hashes,
                     "delete_remote_only":bool(delete_remote_only and remote_only),
                     "deletion_set":remote_only if delete_remote_only else [],
-                    "check_sha256":_sha(report_bytes)}
+                    "check_sha256":_sha(report_bytes),"screenshot_hashes":shot_hashes}
             (snap/"release.json").write_text(json.dumps(record,indent=2,default=str))
         except Exception as e:
             return _err(f"snapshot failed: {e}")
@@ -2365,59 +2398,81 @@ async def generator_release_prepare(name: Annotated[str, Field(description='Exis
 async def _release_revalidate(token):
     """Consume token; recompute local+remote+check artifact. (record, error). Any drift invalidates."""
     rec=_RELEASE_TOKENS.pop(token,None)
-    if rec is None: return None,"unknown or already-used token; prepare again"
-    if time.time()>rec["expires_at"]: return None,"token expired; prepare again"
+    if rec is None: return None,None,"unknown or already-used token; prepare again"
+    if time.time()>rec["expires_at"]: return None,None,"token expired; prepare again"
     try: local=_local_hashes(rec["generator"])
-    except ValueError as e: return None,str(e)
+    except ValueError as e: return None,None,str(e)
     if local!=rec["local_hashes"]:
-        return None,"local content changed since prepare; token invalidated, prepare again"
+        return None,None,"local content changed since prepare; token invalidated, prepare again"
     snap=WORKSPACE.gen_dir(rec["generator"])/"releases"/rec["release_id"]
     rep=snap/"check-report.json"
     if not rep.is_file() or _sha(rep.read_bytes())!=rec["check_sha256"]:
-        return None,"check report artifact changed/missing; token invalidated, prepare again"
+        return None,None,"check report artifact changed/missing; token invalidated, prepare again"
+    payload={}
+    for rel,h in rec["local_hashes"].items():
+        f=snap/"local"/rel
+        if f.is_symlink() or not f.is_file() or _sha(f.read_bytes())!=h:
+            return None,None,f"staged payload {rel} changed/missing; token invalidated, prepare again"
+        payload[rel]=f.read_bytes()
+    for label,h in (rec.get("screenshot_hashes") or {}).items():
+        f=snap/"shots"/f"{label}.png"
+        if not f.is_file() or _sha(f.read_bytes())!=h:
+            return None,None,f"screenshot evidence {label} changed/missing; token invalidated, prepare again"
     _f,remote_hashes,_v,err=await _remote_state(rec["generator"])
-    if err: return None,f"remote revalidation failed: {err}"
+    if err: return None,None,f"remote revalidation failed: {err}"
     if remote_hashes!=rec["remote_hashes"]:
-        return None,"remote content changed since prepare; token invalidated, prepare again"
-    return rec,None
+        return None,None,"remote content changed since prepare; token invalidated, prepare again"
+    return rec,payload,None
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def generator_release_confirm(token: Annotated[str, Field(description='One-time token from generator_release_prepare')]) -> str:
     """Guarded release stage 2: consume token, revalidate exact hashes under lock, publish via push_all pipeline
     (delete only the bound deletion set), poll remote until hashes match prepared local content.
-    Never auto-rollbacks; verification failure reports uncertain state + rollback_available. Not push_all (unbound)."""
+    Never auto-rollbacks; verification failure reports uncertain state + snapshot_available (rollback not implemented). Not push_all (unbound)."""
     peek=_RELEASE_TOKENS.get(token)
     if peek is None: return _err("unknown or already-used token; prepare again")
     name=peek["generator"]
     async with _SESSION_LOCK, _push_lock(name):
-        rec,err=await _release_revalidate(token)
+        rec,payload,err=await _release_revalidate(token)
         if err: return _err(err)
         snap=WORKSPACE.gen_dir(name)/"releases"/rec["release_id"]
         def record(state,**kw):
             rec.update({"state":state,**kw})
-            try: (snap/"release.json").write_text(json.dumps(
-                {k:v for k,v in rec.items() if k!="expires_at"},indent=2,default=str))
-            except Exception: pass
+            try:
+                tmp=snap/"release.json.tmp"
+                tmp.write_text(json.dumps(
+                    {k:v for k,v in rec.items() if k!="expires_at"},indent=2,default=str))
+                tmp.replace(snap/"release.json"); return True
+            except Exception:
+                return False
         if name in _DRAFT_DIRTY:
             record("refused_dirty_draft",error=_dirty_msg(name))
             return _err(f"draft dirty ({_dirty_msg(name)}); reconcile, then prepare again",release_id=rec["release_id"])
         if SESSION.generator_name!=name:
             record("refused_no_session")
             return _err(f"session not on {name}; start it, then prepare again",release_id=rec["release_id"])
-        push=json.loads(await _push_all_impl(name,False,rec["delete_remote_only"],False,False))
+        push=json.loads(await _push_all_impl(name,False,rec["delete_remote_only"],False,False,payload=payload))
         expected=rec["local_hashes"]; final=None; ferr=None
         for _ in range(15):
             _f,final,_v,ferr=await _remote_state(name)
-            if ferr is None and final==expected: break
+            if ferr is None and final==expected:
+                _f2,final2,_v2,ferr2=await _remote_state(name)  # stable double-read
+                if ferr2 is None and final2==expected and json.dumps(_v,sort_keys=True,default=str)==json.dumps(_v2,sort_keys=True,default=str):
+                    break
+                final,ferr=final2,ferr2
             await asyncio.sleep(2)
         verified = ferr is None and final==expected
         state="verified" if (verified and push.get("ok") is True) else "verification_failed"
-        record(state,push_ok=push.get("ok"),remote_matches=verified,
+        persisted=record(state,push_ok=push.get("ok"),remote_matches=verified,
                final_remote_hashes=final,verify_error=ferr,
-               rollback_available=True,rollback_performed=False,confirmed_at=time.time())
+               snapshot_available=True,rollback_available=False,rollback_performed=False,
+               confirmed_at=time.time())
+        if not persisted:
+            state=state+"_record_persist_failed"
         return json.dumps({"ok":state=="verified","release_status":state,"release_id":rec["release_id"],
                            "generator":name,"push":push,"remote_matches":verified,
-                           "rollback_available":True,"rollback_performed":False,
+                           "record_persisted":persisted,
+                           "snapshot_available":True,"rollback_available":False,"rollback_performed":False,
                            "snapshot":str(snap)},ensure_ascii=False,indent=2,default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
