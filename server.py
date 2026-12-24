@@ -69,7 +69,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2012,6 +2012,40 @@ async def generator_screenshot(name: Annotated[str, Field(description='Generator
         return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def ops_report(top: Annotated[int, Field(description='How many top generators by views to include stats for, 1-20')] = 5) -> str:
+    """Live-ops report for your whole account in one call: every generator you own ranked by views, stats for the top ones, workspace staleness, and recent community posts. Requires start first (account list comes from the signed-in session). Use as a morning check on what you shipped: what is getting views, what drifted from your workspace, what the community is discussing. Not list_my_generators (raw account list); not generator_stats (one generator); not stale_check (workspace only)."""
+    try:
+        mine = json.loads(await list_my_generators())
+        if not mine.get("ok", True) and mine.get("error"):
+            return json.dumps(mine, ensure_ascii=False, indent=2)
+        gens = mine.get("generators") or mine.get("items") or []
+        gens = sorted(gens, key=lambda g: g.get("views") or 0, reverse=True)
+        top_stats = []
+        for g in gens[:max(1, min(top, 20))]:
+            try:
+                st = json.loads(await generator_stats(g.get("name") or ""))
+            except Exception as e:
+                st = {"error": str(e)}
+            top_stats.append({"name": g.get("name"), "views": g.get("views"),
+                              "isPrivate": g.get("isPrivate"), "stats": st})
+        try:
+            stale = json.loads(await stale_check())
+        except Exception as e:
+            stale = {"error": str(e)}
+        try:
+            community = json.loads(await community_posts(5))
+        except Exception as e:
+            community = {"error": str(e)}
+        return _ok(total_generators=len(gens),
+                   total_views=sum(g.get("views") or 0 for g in gens),
+                   private=sum(1 for g in gens if g.get("isPrivate")),
+                   top=top_stats,
+                   all_names=[g.get("name") for g in gens],
+                   stale=stale, community=community)
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def dynamic_meta(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], params_json: Annotated[str, Field(description='Optional JSON object of URL params the generator reads, e.g. {"char":"luna"}')] = "") -> str:
     """Rendered dynamic $meta for a generator: the title/description/image/robots a shared link with those URL params would show. Browser-free. Use to verify share previews for generators that set dynamic meta from URL params. Not generator_stats (static $meta + views); not audit_publish (local pre-publish checks)."""
     try:
@@ -2856,7 +2890,7 @@ TOOL_GROUPS = [
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
-    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete autocomplete server_state_backup server_state_restore"),
+    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete autocomplete server_state_backup server_state_restore ops_report"),
 ]
 
 def _pretty_tools() -> None:
