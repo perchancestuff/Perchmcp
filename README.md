@@ -11,7 +11,7 @@
 
 ![perch demo](assets/demo-live.gif)
 
-Pull a generator's source without a browser, edit it on disk with structure-aware tools, push it back live, save it for real, and even call Perchance's own AI text/image plugins, all from your MCP client. 97 tools, Python, stdio.
+Pull a generator's source without a browser, edit it on disk with structure-aware tools, push it back live, save it for real, and even call Perchance's own AI text/image plugins, all from your MCP client. 98 tools, Python, stdio.
 
 Built so agents can work long sessions without losing context: **files on disk are the source of truth**, not chat history.
 
@@ -134,7 +134,7 @@ then start a new session or `/reload-mcp` and confirm with `hermes mcp test perc
 
 Run `perch doctor` (or `.venv/bin/python server.py doctor`): it checks
 Python, packages, browser, and workspace, then prints MCP config.
-`--tools` prints the tool summary (97 tools) and exits. From your MCP
+`--tools` prints the tool summary (98 tools) and exits. From your MCP
 client, call `workspace_status`; it answers immediately, no browser
 session needed. Works with `mcp` SDK v1 and v2 clients, no protocol
 configuration needed.

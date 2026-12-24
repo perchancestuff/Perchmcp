@@ -69,7 +69,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2459,6 +2459,89 @@ async def server_state_backup(name: Annotated[str, Field(description='Generator 
                        "sha256": sha, "sha256_verified": digest == sha,
                        "takenAt": h.get("x-psp-state-taken-at"),
                        "mode": h.get("x-psp-state-mode")}, indent=2)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def server_state_restore(path: Annotated[str, Field(description='Local backup file to restore')], name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", skip_backup: Annotated[bool, Field(description='Skip backing up current production state first')] = False) -> str:
+    """Restore a generator's production server-plugin state from a local backup file (as written by server_state_backup). Backs up current state first unless skip_backup, refuses files larger than current state or already matching. Uploads PSPSTATE1 extents in parts via /state-restore op=part then op=apply, fresh upload grant per part. Requires start first. DESTRUCTIVE: replaces production server data. Not server_state_backup (download); not write_live (source)."""
+    import base64, hashlib, secrets, struct
+    gen = name or SESSION.generator_name
+    if not gen: return _err("No generator. Call start first or pass name.")
+    file_bytes = Path(path).read_bytes()
+    L = len(file_bytes); file_sha = hashlib.sha256(file_bytes).hexdigest()
+    backup_info = None
+    if not skip_backup:
+        backup_info = json.loads(await server_state_backup(gen, path + ".before-restore"))
+        if not backup_info.get("ok"):
+            return _err("pre-restore backup failed, restore not started", backup=backup_info)
+        if not backup_info.get("noState"):
+            if L > backup_info["stateBytes"]:
+                return _err(f"file {L} bytes exceeds state size {backup_info['stateBytes']}", backup=backup_info)
+            padded = hashlib.sha256(file_bytes + b"\x00" * (backup_info["stateBytes"] - L)).hexdigest()
+            if padded == backup_info["sha256"]:
+                return json.dumps({"ok": True, "alreadyMatches": True, "generator": gen,
+                                   "backup": backup_info}, indent=2)
+    # encode extents: magic + non-zero 4KiB page runs
+    parts = [b"PSPSTATE1\n"]; PAGE = 4096; run = -1
+    pages = (L + PAGE - 1) // PAGE
+    def flush(end_page):
+        off = run * PAGE; end = min(L, end_page * PAGE)
+        parts.append(struct.pack("<QI", off, end - off)); parts.append(file_bytes[off:end])
+    for pg in range(pages):
+        if any(file_bytes[pg*PAGE:(pg+1)*PAGE]):
+            if run < 0: run = pg
+        elif run >= 0:
+            flush(pg); run = -1
+    if run >= 0: flush(pages)
+    data = b"".join(parts); E = len(data)
+    rid = secrets.token_hex(16)
+    async def post(op, line2, chunk):
+        gdata, gerr = await _account_call("/api/serverPluginStateGrant",
+            f"{{generatorName:{json.dumps(gen)}, purpose:'upload', length:{L}, sha256:{json.dumps(file_sha)}}}")
+        if gerr: return {"status": 0, "word": gerr, "headers": {}}
+        grant = gdata.get("grant") if isinstance(gdata, dict) else None
+        if not grant: return {"status": 0, "word": json.dumps(gdata)[:200], "headers": {}}
+        body_b64 = base64.b64encode(grant.encode() + b"\n" + line2.encode() + b"\n" + chunk).decode()
+        js = f"""async () => {{
+          const bin = atob({json.dumps(body_b64)});
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const r = await fetch("https://server-plugin.perchance.org/state-restore?generator="
+            + encodeURIComponent({json.dumps(gen)}) + "&op={op}", {{
+            method: "POST", headers: {{"Content-Type": "text/plain"}},
+            body: bytes, cache: "no-store", credentials: "omit"}});
+          return {{status: r.status, headers: Object.fromEntries(r.headers),
+                   word: (await r.text()).trim().slice(0, 200)}};
+        }}"""
+        result = await SESSION.evaluate(js, frame="page")
+        return result.get("result") if isinstance(result, dict) else {"status": 0, "word": str(result), "headers": {}}
+    def held(a):
+        h = (a.get("headers") or {}).get("x-psp-restore-received", "")
+        return int(h) if h.isdigit() and int(h) <= E else None
+    a = await post("part", f"{L} {file_sha} {rid} {E} 0", b"")
+    if not (a["status"] == 200 and a["word"] == "stored"):
+        if a["word"] == "no-server-code":
+            return _err("generator has no server-plugin code, nothing to restore into", generator=gen, restoreId=rid, backup=backup_info)
+        return _err(f"probe failed HTTP {a['status']}: {a['word']}", generator=gen, restoreId=rid, backup=backup_info)
+    offset = held(a)
+    if offset is None: return _err("probe response missing held count", generator=gen, restoreId=rid)
+    while offset < E:
+        chunk = data[offset:offset + 1048576]
+        a = await post("part", f"{L} {file_sha} {rid} {E} {offset}", chunk)
+        if a["status"] == 409 and a["word"] == "offset":
+            offset = held(a); continue
+        if not (a["status"] == 200 and a["word"] == "stored"):
+            return _err(f"part at {offset} failed HTTP {a['status']}: {a['word']}", generator=gen, restoreId=rid, backup=backup_info)
+        new_offset = held(a)
+        if new_offset is None or new_offset <= offset:
+            return _err("part response inconsistent", generator=gen, restoreId=rid)
+        offset = new_offset
+    a = await post("apply", f"{L} {file_sha} {rid} {E} parts", b"")
+    return json.dumps({"ok": a["status"] == 200 and a["word"] == "applied",
+                       "generator": gen, "restoreId": rid, "length": L, "sha256": file_sha,
+                       "encodedBytes": E, "apply_status": a["status"], "apply_word": a["word"],
+                       "apply_headers": a.get("headers"), "backup": backup_info},
+                      ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def stale_check(name: Annotated[str, Field(description='Generator name; empty = every generator in the workspace')] = "") -> str:
