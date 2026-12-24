@@ -77,7 +77,9 @@ _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
 if _env_ro in ("1","true","yes","on"): _READONLY=True
 elif _env_ro not in ("","0","false","no","off"):
     raise SystemExit(f"perch: PERCH_READ_ONLY={_env_ro!r} not understood, use 1/true/yes/on or 0/false/no/off")
-_args=sys.argv[1:]; _i=0
+_is_cli = _os.path.basename(sys.argv[0]) in ("server.py", "perch", "perch-mcp")
+_args = sys.argv[1:] if _is_cli else []
+_i = 0
 while _i<len(_args):
     _a=_args[_i]
     if _a=="--read-only": _READONLY=True
