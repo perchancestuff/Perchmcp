@@ -1724,6 +1724,8 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
       return {{ok: !r.error, url: r.url ? String(r.url) : null, size: r.size ?? null,
                error: r.error || null, deletion_url: r.deletionUrl ? String(r.deletionUrl) : null}};
     }}"""
+    if os.environ.get("PERCH_ALLOW_EVAL","").strip().lower() not in ("1","true","yes","on"):
+        return _err("eval_js is opt-in: set PERCH_ALLOW_EVAL=1 in the MCP server env to enable arbitrary JS in the authenticated editor page")
     result = await SESSION.evaluate(js, frame="preview")
     if isinstance(result, dict) and isinstance(result.get("result"), dict):
         out = result["result"]
@@ -2056,7 +2058,7 @@ async def factory_ship(name: Annotated[str, Field(description='New generator nam
         stages["create"]=json.loads(await create_generator(name, template))
         if not stages["create"].get("ok"): return _err("create failed, aborting before any write", stages=stages)
         stages["start"]=json.loads(await start(name)); await asyncio.sleep(5)
-        if not stages["start"].get("ok", True) and stages["start"].get("error"): return _err("start failed", stages=stages)
+        if stages["start"].get("ok") is False: return _err("start failed", stages=stages)
         stages["pull"]=json.loads(await pull(name, force=True))
         if model: stages["write_model"]=json.loads(await write_local(name,"model",model))
         if output: stages["write_output"]=json.loads(await write_local(name,"output",output))

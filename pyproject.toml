@@ -1,6 +1,6 @@
 [project]
 name = "perch-mcp"
-version = "1.14.0"
+version = "1.15.0"
 description = "The better MCP server for Perchance.org generators — pull, DSL tools, workspace, live editor"
 readme = "README.md"
 requires-python = ">=3.11"

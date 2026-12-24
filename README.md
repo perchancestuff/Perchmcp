@@ -142,6 +142,8 @@ python server.py --profile=live  # 84 tools
 # default = full (101)
 ```
 
+`eval_js` is opt-in even in live/full: set `PERCH_ALLOW_EVAL=1` in the server env to enable arbitrary JS in the authenticated editor page.
+
 Read-only mode never registers write or browser tools. The boundary is enforced at registration time.
 
 ---

@@ -13,14 +13,15 @@ import asyncio, inspect, json, sys
 if not hasattr(sys, "_perch_argv_saved"):
     sys._perch_argv_saved = sys.argv[:]
     sys.argv = [sys.argv[0]]
-import server as _server
-sys.argv = sys._perch_argv_saved  # restore host argv
+try:
+    import server as _server
+finally:
+    sys.argv = sys._perch_argv_saved  # restore host argv even on import failure
 
 def _allowed():
-    import os
-    if os.environ.get("PERCH_READ_ONLY") in ("1","true","yes"): return _server._READ_ONLY
-    prof = os.environ.get("PERCH_PROFILE","full").lower()
-    return {"core": _server._CORE, "live": _server._LIVE}.get(prof)  # None = full
+    if getattr(_server, "_READONLY", False):
+        return _server._READ_ONLY
+    return {"core": _server._CORE, "live": _server._LIVE}.get(getattr(_server, "_PROFILE", "full"))
 
 def _tools():
     allow = _allowed()
