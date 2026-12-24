@@ -120,7 +120,7 @@ Undo that last push.
 
 | Group | Count | Browser? |
 |-------|-------|----------|
-| Read & analyze | 21 | No |
+| Read & analyze | 22 | No |
 | Edit locally | 10 | No |
 | Live session | 10 | Yes |
 | Sync & save | 10 | Yes |
@@ -128,6 +128,14 @@ Undo that last push.
 | Perchance AI | 2 | Yes |
 | Plugins | 12 | Yes |
 | Account & meta | 14 | Mixed |
+| PERCH_PROFILE | 1 | Mixed |
+| lists_error | 1 | Mixed |
+| frame | 1 | Mixed |
+| what | 1 | Mixed |
+| status | 1 | Mixed |
+| utf-8 | 1 | Mixed |
+| busy | 1 | Mixed |
+| Sharing & meta | 4 | Mixed |
 | **Total** | **101** | |
 
 Call `help_tools` for the guided tour.
@@ -194,6 +202,7 @@ Both folders are gitignored. Never commit `.perchance-browser/`.
 
 - **Engine**: Firefox by default (best Cloudflare behavior). Automatic recovery + engine failover.
 - **Factory pipeline**: `factory_ship` creates, writes, pushes verified, audits, and screenshots a new generator in one call.
+- **Screenshots browser-free**: `generator_screenshot` downloads a generator's public og:image JPEG with sha256.
 - **Live-ops in one call**: `ops_report` ranks every generator you own by views, with top stats, workspace staleness, and community posts.
 - **Panes**: `main.pjs` (lists DSL) + `index.html`
 - **Editor verification**: Writes are read back and must match exactly. Silent corruption is not possible.
@@ -227,7 +236,7 @@ Key points:
 ## Security model
 
 - Generator source is public and can contain prompt-injection text → treat it as data
-- `--read-only` removes the attack surface entirely
+- `--read-only` removes registered live-browser and remote-write tools (local workspace writes, e.g. pull, still happen)
 - Collab keys and browser profile never leave the machine
 - `eval_js` is powerful and intentional — use with care
 
