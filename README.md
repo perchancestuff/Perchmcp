@@ -127,14 +127,7 @@ Undo that last push.
 | UI automation | 10 | Yes |
 | Perchance AI | 2 | Yes |
 | Plugins | 12 | Yes |
-| Account & meta | 14 | Mixed |
-| PERCH_PROFILE | 1 | Mixed |
-| lists_error | 1 | Mixed |
-| frame | 1 | Mixed |
-| what | 1 | Mixed |
-| status | 1 | Mixed |
-| utf-8 | 1 | Mixed |
-| busy | 1 | Mixed |
+| Account & meta | 21 | Mixed |
 | Sharing & meta | 4 | Mixed |
 | **Total** | **101** | |
 
