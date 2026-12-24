@@ -210,7 +210,7 @@ class Workspace:
         if not base.is_dir():
             return []
         out = []
-        for d in sorted((p for p in base.iterdir() if p.is_dir()), reverse=True):
+        for d in sorted((p for p in base.iterdir() if p.is_dir() and (p/"main.pjs").is_file() and (p/"index.html").is_file()), reverse=True):
             try:
                 out.append(json.loads((d / "meta.json").read_text(encoding="utf-8")))
             except Exception:
@@ -223,8 +223,15 @@ class Workspace:
             raise FileNotFoundError(f"No snapshot '{snap_id}' for '{name}'. Run history first.")
         model = (d / "main.pjs").read_text(encoding="utf-8")
         output = (d / "index.html").read_text(encoding="utf-8")
+        try: _meta=json.loads((d/"meta.json").read_text(encoding="utf-8"))
+        except Exception: _meta={}
+        for _k,_t in (("model_sha256",model),("output_sha256",output)):
+            if _meta.get(_k) and _meta[_k]!=hashlib.sha256(_t.encode()).hexdigest()[:16]:
+                raise ValueError(f"snapshot {snap_id} corrupt: {_k} mismatch, refusing restore")
         self.write_model(name, model)
         self.write_output(name, output)
-        return {"id": snap_id,
+        if self.read_model(name)!=model or self.read_output(name)!=output:
+            raise IOError(f"restore readback mismatch for '{name}' from {snap_id}")
+        return {"id": snap_id, "verified": True,
                 "model_sha256": hashlib.sha256(model.encode()).hexdigest()[:16],
                 "output_sha256": hashlib.sha256(output.encode()).hexdigest()[:16]}

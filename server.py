@@ -112,20 +112,53 @@ _SESSION_EPOCH = [0]  # bumped on every start/stop; release prepare binds it
 def _push_lock(name: str):
     return _PUSH_LOCKS.setdefault(name, asyncio.Lock())
 
-_DRAFT_DIRTY: dict = {}  # name -> {component: reason}; component in {"src", "panes"}
+_DRAFT_DIRTY: dict = {}  # name -> {component: reason}; persisted per-generator
+
+def _dirty_file(name):
+    try:
+        d=WORKSPACE.path_for(name)
+        return None if d.is_symlink() else d/".perch-dirty.json"
+    except Exception: return None
+
+def _load_dirty(name):
+    if name in _DRAFT_DIRTY: return
+    f=_dirty_file(name)
+    if f and f.is_file():
+        try:
+            data=json.loads(f.read_text(encoding="utf-8"))
+            if isinstance(data,dict) and data: _DRAFT_DIRTY[name]={str(k):str(v) for k,v in data.items()}
+        except Exception: _DRAFT_DIRTY[name]={"unknown":"unreadable .perch-dirty.json; reconcile manually"}
+
+def _persist_dirty(name):
+    f=_dirty_file(name)
+    if not f: return
+    try:
+        f.parent.mkdir(parents=True,exist_ok=True)
+        if _DRAFT_DIRTY.get(name):
+            tmp=f.with_suffix(".json.tmp"); tmp.write_text(json.dumps(_DRAFT_DIRTY[name]),encoding="utf-8")
+            with open(tmp,"rb+") as fh: os.fsync(fh.fileno())
+            tmp.replace(f)
+        elif f.exists(): f.unlink()
+    except Exception: pass
+
+def _is_dirty(name):
+    _load_dirty(name); return name in _DRAFT_DIRTY
 
 def _mark_dirty(name, comp, reason):
-    _DRAFT_DIRTY.setdefault(name, {})[comp] = reason
+    _load_dirty(name); _DRAFT_DIRTY.setdefault(name, {})[comp] = reason; _persist_dirty(name)
 
 def _dirty_msg(name):
+    _load_dirty(name)
     return "; ".join(f"{c}: {r}" for c, r in sorted(_DRAFT_DIRTY.get(name, {}).items()))
 
 def _clear_dirty(name, comps=None):
+    _load_dirty(name)
     if comps is None:
-        _DRAFT_DIRTY.pop(name, None); return
+        _DRAFT_DIRTY.pop(name, None); _persist_dirty(name); return
     d = _DRAFT_DIRTY.get(name, {})
     for c in comps: d.pop(c, None)
     if not d: _DRAFT_DIRTY.pop(name, None)
+    _persist_dirty(name)
 
 def _serialize_session(fn):
     @functools.wraps(fn)
@@ -783,7 +816,7 @@ async def write_src_live(path: Annotated[str, Field(description='File path, rela
                          content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False, force: Annotated[bool, Field(description='Save even if draft is dirty from a failed push, accepting it as-is')] = False) -> str:
     """Write src/ file in live session, verified by sha256 read-back. save=True does a real generator save (draft + app.saveGenerator) and verifies clean."""
     _g = SESSION.generator_name
-    if save and _g in _DRAFT_DIRTY and not force:
+    if save and _is_dirty(_g) and not force:
         return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or pass force=true here to accept the draft as-is.", draft_dirty=True)
     _r = await EDITOR.write_src_live(path, content, content_b64, save=save)
     if save and _r.get("ok") and force: _clear_dirty(_g)
@@ -795,7 +828,7 @@ async def write_src_live(path: Annotated[str, Field(description='File path, rela
 async def delete_src_live(path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')], save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = False, force: Annotated[bool, Field(description='Save even if draft is dirty from a failed push, accepting it as-is')] = False) -> str:
     """Delete a src/ file in the live session and verify it is gone from the file list. Destructive and not undoable; set save to also persist server-side. Use list_src_live first to confirm the exact path."""
     _g = SESSION.generator_name
-    if save and _g in _DRAFT_DIRTY and not force:
+    if save and _is_dirty(_g) and not force:
         return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or pass force=true here to accept the draft as-is.", draft_dirty=True)
     _r = await EDITOR.delete_src_live(path, save=save)
     if save and _r.get("ok") and force: _clear_dirty(_g)
@@ -913,7 +946,7 @@ async def move_src_live(old_path: Annotated[str, Field(description='Current file
                         overwrite: Annotated[bool, Field(description='Overwrite the destination if it already exists')] = False, force: Annotated[bool, Field(description='Save even if draft is dirty from a failed push, accepting it as-is')] = False) -> str:
     """Rename/move a src/ file in the live session: read, write new (sha-verified), delete old. Live session src/ rename. Not move_src, which renames only the local copy."""
     _g = SESSION.generator_name
-    if save and _g in _DRAFT_DIRTY and not force:
+    if save and _is_dirty(_g) and not force:
         return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or pass force=true here to accept the draft as-is.", draft_dirty=True)
     if old_path == new_path:
         return _err("old_path and new_path are the same")
@@ -948,7 +981,7 @@ async def push_src(name: Annotated[str, Field(description='Generator name, the <
     if dry_run:
         return await _push_src_impl(name, dry_run, delete, save, check_baseline=not overwrite_remote)
     async with _maybe_session(name), _push_lock(name):
-        if name in _DRAFT_DIRTY and not force:
+        if _is_dirty(name) and not force:
             return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff_src/pull, or save_live force=true to accept the draft as-is. A src-only push does not clear a panes-dirty flag.", draft_dirty=True)
         return await _push_src_impl(name, dry_run, delete, save, check_baseline=not overwrite_remote)
 
@@ -1120,7 +1153,7 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
     if dry_run:
         return await _push_all_impl(name, dry_run, delete, force, panes_only)
     async with _maybe_session(name), _push_lock(name):
-        if name in _DRAFT_DIRTY and not force:
+        if _is_dirty(name) and not force:
             return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff/pull, or save_live force=true to accept the draft as-is. A panes_only push does not clear a src-dirty flag.", draft_dirty=True)
         return await _push_all_impl(name, dry_run, delete, force, panes_only)
 
@@ -1403,7 +1436,7 @@ async def save_live(force: Annotated[bool, Field(description='Save even if draft
     async with _SESSION_LOCK, _push_lock(_g):
         if SESSION.generator_name != _g:
             return _err(f"Live session switched from '{_g}' to '{SESSION.generator_name}' while waiting; retry save_live.")
-        if _g in _DRAFT_DIRTY and not force:
+        if _is_dirty(_g) and not force:
             return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or save_live force=true to accept the draft as-is.", draft_dirty=True)
         _r = await EDITOR.save_live()
         if _r.get("ok"): _clear_dirty(_g)
@@ -2507,7 +2540,7 @@ async def generator_release_confirm(token: Annotated[str, Field(description='One
                 return True
             except Exception:
                 return False
-        if name in _DRAFT_DIRTY:
+        if _is_dirty(name):
             _p=record("refused_dirty_draft",error=_dirty_msg(name))
             return _err(f"draft dirty ({_dirty_msg(name)}); reconcile, then prepare again",release_id=rec["release_id"],record_persisted=_p)
         if rec.get("session_epoch") is not None and _SESSION_EPOCH[0]!=rec["session_epoch"]:
@@ -3219,6 +3252,26 @@ async def stale_check(name: Annotated[str, Field(description='Generator name; em
                 if base and lhash != base: local_changed.append(rel)
                 if base and rhash != base: remote_changed.append(rel)
                 if lhash != rhash and not base: diverged.append(rel)
+            _src_dir=gen/"src"; _local_src={}
+            if _src_dir.is_dir():
+                for _f in sorted(_src_dir.rglob("*")):
+                    if _f.is_file() and not _f.is_symlink():
+                        _local_src[_f.relative_to(_src_dir).as_posix()]=hashlib.sha256(_f.read_bytes()).hexdigest()
+            _man=await API.list_src(gen_name)
+            if not _man.get("ok"):
+                if _local_src or any(k.startswith("src/") for k in baseline): diverged.append("src/ (manifest unreadable)")
+            else:
+                _remote_src={}
+                for _path in sorted((_man.get("files") or {})):
+                    _got=await API.fetch_src_file(gen_name,_path)
+                    _remote_src[_path]=_got.get("sha256") if _got.get("ok") else None
+                for _path in sorted(set(_local_src)|set(_remote_src)):
+                    _rel=f"src/{_path}"; _lh=_local_src.get(_path); _rh=_remote_src.get(_path); _base=baseline.get(_rel)
+                    if _lh==_rh and _lh is not None: continue
+                    if _base:
+                        if _lh!=_base: local_changed.append(_rel)
+                        if _rh!=_base: remote_changed.append(_rel)
+                    else: diverged.append(_rel)
             if local_changed and remote_changed: status = "both-changed"
             elif remote_changed: status = "remote-changed"
             elif local_changed: status = "local-changed"
@@ -3368,7 +3421,7 @@ async def server_set_code(code: Annotated[str, Field(description='Server-side Ja
     if not SESSION.running:
         return _err("No live session. Call start first.")
     _g = SESSION.generator_name
-    if save and _g in _DRAFT_DIRTY and not force:
+    if save and _is_dirty(_g) and not force:
         return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or pass force=true here to accept the draft as-is.", draft_dirty=True)
     model = await EDITOR.read_live_pane("model")
     html = await EDITOR.read_live_pane("html")
