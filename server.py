@@ -69,7 +69,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship generator_test".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2054,14 +2054,105 @@ async def ops_report(top: Annotated[int, Field(description='How many top generat
     except Exception as e:
         return _err(str(e))
 
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def generator_test(name: Annotated[str, Field(description='Generator name; must match the running session')], suite: Annotated[str, Field(description='Suite path under workspace <name>/, e.g. tests/smoke.json')] = "tests/smoke.json", viewport: Annotated[str, Field(description='Optional WxH override, e.g. 390x844')] = "", screenshot_on_failure: Annotated[bool, Field(description='Capture preview screenshot per failed test')] = True) -> str:
+    """Run deterministic JSON regression tests against the live preview frame. Requires start(name).
+    Suite schema_version 1 in workspace <name>/tests/*.json: defaults {timeout_ms, viewport{width,height}},
+    tests[{name, steps[], assert[]}]. Actions: click/fill/select/press/wait_for (preview only).
+    Assertions: [STRIPPED 94 bytes].
+    No arbitrary JS; works with PERCH_ALLOW_EVAL unset. Not eval_js, not shot."""
+    base=WORKSPACE.gen_dir(name).resolve()
+    f=(base/suite).resolve()
+    if base not in f.parents and f!=base: return _err("suite path escapes workspace")
+    if not f.exists(): return _err(f"suite not found: {suite}")
+    try: data=json.loads(f.read_text())
+    except Exception as e: return _err(f"suite JSON invalid: {e}")
+    if not isinstance(data,dict) or data.get("schema_version")!=1: return _err("unsupported schema_version, need 1")
+    tests=data.get("tests")
+    if not isinstance(tests,list) or not tests or len(tests)>25: return _err("tests must be 1..25")
+    ACTIONS={"click","fill","select","press","wait_for"}
+    ASSERTS={"visible","hidden","text_contains","text_equals","count","attribute_equals","url_contains","no_console_errors"}
+    for t in tests:
+        if len(t.get("steps") or [])>50 or len(t.get("assert") or [])>100: return _err(f"test {t.get('name')} exceeds step/assert limits")
+        for st in t.get("steps") or []:
+            if st.get("action") not in ACTIONS or not st.get("selector"): return _err(f"bad step {st}")
+        for a in t.get("assert") or []:
+            if a.get("type") not in ASSERTS: return _err(f"bad assertion {a}")
+    if not SESSION.running: return _err("no active session; call start first")
+    if getattr(SESSION,"generator_name",None) not in (None,name): return _err(f"session is on {SESSION.generator_name}, not {name}")
+    if SESSION._preview_frame() is None: return _err("no preview frame; refusing editor-page fallback")
+    defaults=data.get("defaults") or {}
+    timeout=min(int(defaults.get("timeout_ms",5000)),10000)
+    vp=None
+    if viewport:
+        m=re.fullmatch(r"(\d+)x(\d+)",viewport.strip())
+        if not m: return _err("viewport must be WxH")
+        vp=(int(m.group(1)),int(m.group(2)))
+    elif isinstance(defaults.get("viewport"),dict):
+        vp=(int(defaults["viewport"]["width"]),int(defaults["viewport"]["height"]))
+    if vp and (vp[0]>2560 or vp[1]>1600 or vp[0]<50 or vp[1]<50): return _err("viewport out of range")
+    prev_vp=SESSION._page.viewport_size if SESSION._page else None
+    t_start=time.time(); results=[]
+    try:
+        if vp: await SESSION.set_viewport(*vp); await asyncio.sleep(0.5)
+        for t in tests:
+            t0=time.time(); cerr0=sum(1 for c in SESSION.console_log if c.get("type")=="error")+len(SESSION.page_errors)
+            failure=None
+            try:
+                for st in t.get("steps") or []:
+                    act,sel=st["action"],st["selector"]
+                    if act=="click": r=await SESSION.preview_click(sel,timeout)
+                    elif act=="fill": r=await SESSION.preview_fill(sel,st.get("value",""),timeout)
+                    elif act=="select": r=await SESSION.preview_select(sel,st.get("value",""),timeout)
+                    elif act=="press": r=await SESSION.preview_press(sel,st.get("key","Enter"),timeout)
+                    else: r=await SESSION.preview_wait_for(sel,st.get("state","visible"),timeout)
+                    if not r.get("ok"): raise RuntimeError(r.get("error","action failed"))
+                for a in t.get("assert") or []:
+                    typ=a["type"]; sel=a.get("selector"); exp=a.get("value"); actual=None; ok=False
+                    if typ=="no_console_errors":
+                        actual=sum(1 for c in SESSION.console_log if c.get("type")=="error")+len(SESSION.page_errors)-cerr0
+                        ok=actual==0; exp=0
+                    elif typ=="url_contains":
+                        rd=await SESSION.preview_read(); actual=rd.get("url"); ok=bool(actual and str(exp) in actual)
+                    else:
+                        rd=await SESSION.preview_read(sel,a.get("attribute"))
+                        if typ=="visible": actual=rd.get("visible"); ok=bool(actual); exp=True
+                        elif typ=="hidden": actual=rd.get("visible"); ok=not actual; exp=False
+                        elif typ=="count": actual=rd.get("count"); ok=actual==exp
+                        elif typ=="text_contains": actual=(rd.get("text") or "")[:200]; ok=str(exp) in (rd.get("text") or "")
+                        elif typ=="text_equals":
+                            actual=" ".join((rd.get("text") or "").split())[:200]
+                            ok=actual==" ".join(str(exp).split())
+                        elif typ=="attribute_equals": actual=rd.get("attribute"); ok=actual==exp
+                    if not ok:
+                        failure={"type":typ,"selector":sel,"expected":exp,"actual":actual}; break
+            except Exception as e:
+                failure={"type":"action_error","actual":str(e)[:500]}
+            entry={"name":t.get("name","unnamed"),"ok":failure is None,"duration_ms":int((time.time()-t0)*1000)}
+            if failure:
+                entry["failure"]=failure
+                if screenshot_on_failure:
+                    out=base/"tests"/f"fail-{re.sub(r'[^A-Za-z0-9_-]','_',str(entry['name']))}.png"
+                    out.parent.mkdir(parents=True,exist_ok=True)
+                    sr=await SESSION.screenshot(path=str(out),what="preview")
+                    if sr.get("ok"): entry["screenshot"]=str(out)
+            results.append(entry)
+            if time.time()-t_start>60: break
+    finally:
+        if vp and prev_vp: await SESSION.set_viewport(prev_vp["width"],prev_vp["height"])
+    passed=sum(1 for r in results if r["ok"])
+    return json.dumps({"ok":passed==len(tests),"generator":name,"suite":suite,"passed":passed,"failed":len(results)-passed,"total":len(tests),"tests":results},ensure_ascii=False,indent=2)
+
+
 @mcp.tool()
 async def factory_ship(name: Annotated[str, Field(description='New generator name to create and ship')],
                        model: Annotated[str, Field(description='Full main.pjs DSL content; empty keeps template/blank model')] = "",
                        output: Annotated[str, Field(description='Full index.html content; empty keeps template/blank output')] = "",
-                       template: Annotated[str, Field(description='Optional template generator to start from; empty = blank')] = "") -> str:
+                       template: Annotated[str, Field(description='Optional template generator to start from; empty = blank')] = "", run_tests: Annotated[bool, Field(description='Run generator_test suite after push; failure reports shipped=true, tests_passed=false')] = False, test_suite: Annotated[str, Field(description='Suite path under workspace <name>/')] = "tests/smoke.json") -> str:
     """Factory pipeline: create a generator, write model/output panes, push verified, save, audit, screenshot, all in one call. Requires start first (signed-in session). Returns a ship report with each stage result. Creates a NEW generator; for editing an existing one use write_local + push_all. Not create_generator alone (no content, no verify); not duplicate_generator (copies saved state)."""
     stages={}
     try:
+        if run_tests and not (WORKSPACE.gen_dir(name)/test_suite).exists(): return _err(f"test suite missing before create: {test_suite}", stages=stages)
         stages["create"]=json.loads(await create_generator(name, template))
         if not stages["create"].get("ok"): return _err("create failed, aborting before any write", stages=stages)
         stages["start"]=json.loads(await start(name)); await asyncio.sleep(5)
@@ -2077,6 +2168,9 @@ async def factory_ship(name: Annotated[str, Field(description='New generator nam
         stages["console"]=json.loads(await console_errors())
         stages["audit"]=json.loads(await audit_publish(name))
         stages["screenshot"]=json.loads(await generator_screenshot(name))
+        if run_tests:
+            stages["tests"]=json.loads(await generator_test(name, test_suite))
+            if not stages["tests"].get("ok"): return _err("shipped but tests failed; not rolled back", name=name, shipped=True, tests_passed=False, stages=stages)
         return _ok(name=name, url=f"https://perchance.org/{name}", stages=stages)
     except Exception as e:
         return _err(str(e), stages=stages)
@@ -2368,7 +2462,7 @@ async def collab_key(name: Annotated[str, Field(description='Generator name; emp
         try:
             blob = await asyncio.to_thread(lambda: urllib.request.urlopen(
                 urllib.request.Request(url, headers={"User-Agent": "perch-mcp"}), timeout=30).read())
-            return json.dumps({"ok": True, "generator": gen, "response": json.loads(blob)}, ensure_ascii=False, indent=2)
+            return json.dumps({"ok": True, "generator": gen, "response": _strip_collab(json.loads(blob))}, ensure_ascii=False, indent=2)
         except Exception as e:
             return _err("validate failed: " + str(e).replace(validate_key, "<redacted>"), generator=gen)
     data, err = await _account_call("/api/getCollabEditKey",
@@ -2935,7 +3029,7 @@ TOOL_GROUPS = [
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),
-    ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch"),
+    ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch generator_test"),
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),

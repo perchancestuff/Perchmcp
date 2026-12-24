@@ -419,6 +419,45 @@ class BrowserSession:
                 "ms": int((time.perf_counter() - t0) * 1000),
             }
 
+
+    def _preview_frame(self):
+        if not self.running or not self._page: return None
+        frames=[f for f in self._page.frames if f!=self._page.main_frame]
+        return next((f for f in frames if f.url.startswith("http") and "perchance.org" in f.url), None)
+    async def preview_click(self, selector, timeout=5000):
+        fr=self._preview_frame()
+        if not fr: return {"ok":False,"error":"no preview frame"}
+        await fr.locator(selector).first.click(timeout=timeout); return {"ok":True}
+    async def preview_fill(self, selector, value, timeout=5000):
+        fr=self._preview_frame()
+        if not fr: return {"ok":False,"error":"no preview frame"}
+        await fr.locator(selector).first.fill(str(value), timeout=timeout); return {"ok":True}
+    async def preview_select(self, selector, value, timeout=5000):
+        fr=self._preview_frame()
+        if not fr: return {"ok":False,"error":"no preview frame"}
+        await fr.locator(selector).first.select_option(str(value), timeout=timeout); return {"ok":True}
+    async def preview_press(self, selector, key, timeout=5000):
+        fr=self._preview_frame()
+        if not fr: return {"ok":False,"error":"no preview frame"}
+        await fr.locator(selector).first.press(str(key), timeout=timeout); return {"ok":True}
+    async def preview_wait_for(self, selector, state="visible", timeout=5000):
+        fr=self._preview_frame()
+        if not fr: return {"ok":False,"error":"no preview frame"}
+        await fr.locator(selector).first.wait_for(state=state, timeout=timeout); return {"ok":True}
+    async def preview_read(self, selector=None, attribute=None):
+        fr=self._preview_frame()
+        if not fr: return {"ok":False,"error":"no preview frame","url":None}
+        out={"ok":True,"url":fr.url}
+        if selector:
+            loc=fr.locator(selector); out["count"]=await loc.count()
+            if out["count"]:
+                first=loc.first
+                out["visible"]=await first.is_visible()
+                out["text"]=(await first.inner_text())[:4000]
+                if attribute: out["attribute"]=await first.get_attribute(attribute)
+            else: out["visible"]=False; out["text"]=None
+        return out
+
     async def screenshot(
         self,
         path: str | Path | None = None,
