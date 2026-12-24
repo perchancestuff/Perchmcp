@@ -123,7 +123,7 @@ Undo that last push.
 | Read & analyze | 22 | No |
 | Edit locally | 10 | No |
 | Live session | 10 | Yes |
-| Sync & save | 12 | Yes |
+| Sync & save | 13 | Yes |
 | UI automation | 12 | Yes |
 | Perchance AI | 2 | Yes |
 | Plugins | 12 | Yes |
@@ -196,9 +196,9 @@ Both folders are gitignored. Never commit `.perchance-browser/`.
 ## Live mode notes
 
 - **Engine**: Firefox by default (best Cloudflare behavior). Automatic recovery + engine failover.
-- **Factory pipeline**: `factory_ship` creates, writes, pushes verified, audits, and screenshots a new generator in one call.
+- **Factory pipeline**: `factory_ship` creates, writes locally, and audits a new generator, then stops; publishing requires generator_release_prepare + confirm.
 - **Screenshots browser-free**: `generator_screenshot` downloads a generator's public og:image JPEG with sha256.
-- **Regression tests**: `generator_test` runs deterministic JSON suites (`tests/smoke.json` in the workspace) against the preview frame: click/fill/select/press/wait_for plus visible/text/count/attribute/url/console assertions, failure screenshots, no arbitrary JS and no eval opt-in. `factory_ship(run_tests=True)` gates the ship report on it.
+- **Regression tests**: `generator_test` runs deterministic JSON suites (`tests/smoke.json` in the workspace) against the preview frame: click/fill/select/press/wait_for plus visible/text/count/attribute/url/console assertions, failure screenshots, no arbitrary JS and no eval opt-in.
 - **Guarded release**: `generator_release_prepare` runs the strict check (tests mandatory, screenshots mandatory for visual), stages the exact local payload plus full remote snapshot and screenshot evidence locally, and issues a one-time 10-minute token bound to exact local+remote hashes, the check artifact, and any approved remote-only deletion set; any drift invalidates it. `generator_release_confirm` revalidates under lock, publishes the staged bytes (never a fresh workspace read) through the push pipeline, and double-reads remote until hashes match the prepared content, never auto-rolling back (snapshot_available, rollback not yet implemented). `generator_release_status` shows release records and pending preparations.
 - **Pre-publish check**: `generator_check` runs workspace, stale/divergence, DSL analysis, publish audit, preview refresh + tests, and desktop/mobile screenshots in one remote-read-only pipeline with a local report. `ok:true` means every readiness condition passed: stale/divergence statuses and audit blockers fail the gate, refresh must succeed with a ready preview before tests, requested screenshots gate the result.
 - **Live-ops in one call**: `ops_report` ranks every generator you own by views, with top stats, workspace staleness, and community posts.
