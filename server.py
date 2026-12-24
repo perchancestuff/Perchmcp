@@ -70,7 +70,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship generator_test generator_check generator_release_prepare generator_release_status".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2259,89 +2259,166 @@ async def generator_check(name: Annotated[str, Field(description='Existing gener
         report["report_error"]=str(e)[:500]; report["ok"]=False
     return json.dumps(report,ensure_ascii=False,indent=2,default=str)
 
+
 _RELEASE_TOKENS={}
 def _sha(b): return hashlib.sha256(b).hexdigest()
 def _local_hashes(name):
-    gen=WORKSPACE.gen_dir(name); out={}
+    gen=WORKSPACE.gen_dir(name); out={}; links=[]
     for rel in ("main.pjs","index.html"):
         f=gen/rel
-        if f.is_file() and not f.is_symlink(): out[rel]=_sha(f.read_bytes())
+        if f.is_symlink(): links.append(rel)
+        elif f.is_file(): out[rel]=_sha(f.read_bytes())
     src=gen/"src"
     if src.is_dir():
         for f in sorted(src.rglob("*")):
-            if f.is_file() and not f.is_symlink(): out["src/"+f.relative_to(src).as_posix()]=_sha(f.read_bytes())
+            if f.is_symlink(): links.append("src/"+f.relative_to(src).as_posix())
+            elif f.is_file(): out["src/"+f.relative_to(src).as_posix()]=_sha(f.read_bytes())
+    if links: raise ValueError(f"symlinks in workspace, release refused: {links}")
     return out
 async def _remote_state(name):
-    """Full remote content+hashes, browser-free. Returns (files{rel:bytes}, hashes, version, error)."""
+    """Full remote content+hashes, browser-free, strict shapes. (files, hashes, version, error)"""
     remote=await API.fetch_generator(name)
-    if not isinstance(remote,dict) or ("modelText" not in remote and "outputTemplate" not in remote):
-        return None,None,None,f"fetch_generator unexpected shape: {str(remote)[:200]}"
-    files={"main.pjs":(remote.get("modelText") or "").encode(),
-           "index.html":(remote.get("outputTemplate") or "").encode()}
+    if not isinstance(remote,dict) or remote.get("ok") is not True:
+        return None,None,None,f"fetch_generator failed: {str(remote)[:200]}"
+    if not isinstance(remote.get("modelText"),str) or not isinstance(remote.get("outputTemplate"),str):
+        return None,None,None,"fetch_generator panes not strings"
+    files={"main.pjs":remote["modelText"].encode(),"index.html":remote["outputTemplate"].encode()}
     m=await API._fetch_src_manifest(name)
-    if not m.get("ok"): return None,None,None,f"src manifest failed: {m.get('error')}"
-    for path in sorted((m.get("manifest") or {}).keys()):
+    if not isinstance(m,dict) or m.get("ok") is not True or not isinstance(m.get("manifest"),dict):
+        return None,None,None,f"src manifest failed/malformed: {str(m)[:200]}"
+    for path in sorted(m["manifest"].keys()):
+        if not isinstance(path,str) or path.startswith("/") or ".." in path.split("/") or chr(92) in path:
+            return None,None,None,f"malformed src path in manifest: {path!r}"
         r=await API.fetch_src_file(name,path)
-        if not r.get("ok"): return None,None,None,f"src fetch failed {path}: {r.get('error')}"
+        if not isinstance(r,dict) or r.get("ok") is not True:
+            return None,None,None,f"src fetch failed {path}: {str(r)[:200]}"
         import base64 as _b64
         files["src/"+path]=_b64.b64decode(r["content_b64"]) if r.get("binary") else (r.get("content") or "").encode()
     return files,{k:_sha(v) for k,v in files.items()},m.get("version"),None
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
-async def generator_release_prepare(name: Annotated[str, Field(description='Existing generator; session must be on it')], test_suite: Annotated[str, Field(description='Suite path under workspace <name>/')] = "tests/smoke.json", visual: Annotated[bool, Field(description='True: desktop+mobile screenshots mandatory. False: explicit non-visual classification, recorded')] = True) -> str:
-    """Stage 1 of guarded release: run fresh strict generator_check (tests mandatory, screenshots mandatory if visual),
-    snapshot full remote content locally, hash local+remote, issue one-time token (10 min, in-memory) bound to exact hashes.
-    Publishes nothing. Confirm step revalidates hashes; any change invalidates the token.
-    Not push_all (immediate), not generator_check alone (no snapshot/token)."""
+async def generator_release_prepare(name: Annotated[str, Field(description='Existing generator; session must be on it')], test_suite: Annotated[str, Field(description='Suite path under workspace <name>/')] = "tests/smoke.json", visual: Annotated[bool, Field(description='True: screenshots mandatory. False: explicit non-visual classification, recorded')] = True, delete_remote_only: Annotated[bool, Field(description='Explicitly approve deleting remote-only src files listed in result; default refuse prepare')] = False) -> str:
+    """Guarded release stage 1: fresh strict generator_check (tests mandatory, screenshots if visual),
+    full remote snapshot, one-time 10-min in-memory token bound to exact local+remote hashes, check artifact, deletion set.
+    Refuses on remote-only src unless delete_remote_only. Publishes nothing. Not push_all, not generator_check alone."""
+    # check unlocked: its stages take _push_lock via _serialize_workspace.
+    # Bind by hashing local before check and re-verifying under lock after.
+    try: pre_local=_local_hashes(name)
+    except ValueError as e: return _err(str(e))
+    if "main.pjs" not in pre_local or "index.html" not in pre_local:
+        return _err("local workspace missing main.pjs/index.html; pull first")
+    if SESSION.generator_name!=name:
+        return _err(f"session not on {name}; start it first")
     check=json.loads(await generator_check(name,run_tests=True,test_suite=test_suite,
                                            include_screenshot=visual,allow_local_changed=True))
-    if check.get("ok") is not True:
-        return _err("generator_check failed; release refused",check=check)
-    local=_local_hashes(name)
-    if "main.pjs" not in local or "index.html" not in local:
-        return _err("local workspace missing main.pjs/index.html; pull first")
-    files,remote_hashes,version,err=await _remote_state(name)
-    if err: return _err(err)
-    release_id=time.strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
-    snap=WORKSPACE.gen_dir(name)/"releases"/release_id
-    try:
-        for rel,data in files.items():
-            dest=(snap/"remote"/rel).resolve()
-            if snap.resolve() not in dest.parents: return _err(f"unsafe snapshot path {rel}")
-            dest.parent.mkdir(parents=True,exist_ok=True); dest.write_bytes(data)
-            if _sha(dest.read_bytes())!=remote_hashes[rel]: return _err(f"snapshot verify failed {rel}")
-        record={"release_id":release_id,"generator":name,"state":"prepared","visual":visual,
-                "prepared_at":time.time(),"remote_version":version,
-                "local_hashes":local,"remote_hashes":remote_hashes,
-                "check_report":check.get("report_path"),
-                "check_sha256":_sha(json.dumps(check,sort_keys=True,default=str).encode())}
-        snap.mkdir(parents=True,exist_ok=True)
-        (snap/"release.json").write_text(json.dumps(record,indent=2,default=str))
-    except Exception as e:
-        return _err(f"snapshot failed: {e}")
-    token=secrets.token_urlsafe(32)
-    _RELEASE_TOKENS[token]={**record,"expires_at":time.time()+600}
-    changed=sorted(k for k in set(local)|set(remote_hashes) if local.get(k)!=remote_hashes.get(k))
-    return json.dumps({"ok":True,"release_id":release_id,"generator":name,"token":token,
-                       "expires_in_s":600,"snapshot":str(snap),"visual":visual,
-                       "changed_files":changed,"unchanged_files":sorted(set(local)&set(remote_hashes)-set(changed)),
-                       "local_only":sorted(set(local)-set(remote_hashes)),
-                       "remote_only":sorted(set(remote_hashes)-set(local)),
-                       "next":"review changed_files, then generator_release_confirm(token) [stage 2]"},
-                      ensure_ascii=False,indent=2)
+    if check.get("ok") is not True: return _err("generator_check failed; release refused",check=check)
+    async with _SESSION_LOCK, _push_lock(name):
+        if SESSION.generator_name!=name:
+            return _err("session switched during check; prepare again")
+        try: local=_local_hashes(name)
+        except ValueError as e: return _err(str(e))
+        if local!=pre_local:
+            return _err("local content changed during check; prepare again")
+        files,remote_hashes,version,err=await _remote_state(name)
+        if err: return _err(err)
+        _f2,hashes2,version2,err=await _remote_state(name)
+        if err: return _err(err)
+        if hashes2!=remote_hashes or json.dumps(version,sort_keys=True,default=str)!=json.dumps(version2,sort_keys=True,default=str):
+            return _err("remote changed during snapshot (double-read mismatch); prepare again")
+        remote_only=sorted(set(remote_hashes)-set(local))
+        if remote_only and not delete_remote_only:
+            return _err("remote-only src files present; pull/reconcile or prepare with delete_remote_only=true",
+                        remote_only=remote_only)
+        report_path=check.get("report_path")
+        if not report_path or not Path(report_path).is_file():
+            return _err("check report artifact missing; release refused")
+        report_bytes=Path(report_path).read_bytes()
+        release_id=time.strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
+        snap=WORKSPACE.gen_dir(name)/"releases"/release_id
+        try:
+            for rel,data in files.items():
+                dest=(snap/"remote"/rel).resolve()
+                if snap.resolve() not in dest.parents: return _err(f"unsafe snapshot path {rel}")
+                dest.parent.mkdir(parents=True,exist_ok=True); dest.write_bytes(data)
+                if _sha(dest.read_bytes())!=remote_hashes[rel]: return _err(f"snapshot verify failed {rel}")
+            snap.mkdir(parents=True,exist_ok=True)
+            (snap/"check-report.json").write_bytes(report_bytes)
+            record={"release_id":release_id,"generator":name,"state":"prepared","visual":visual,
+                    "prepared_at":time.time(),"remote_version":version,
+                    "local_hashes":local,"remote_hashes":remote_hashes,
+                    "delete_remote_only":bool(delete_remote_only and remote_only),
+                    "deletion_set":remote_only if delete_remote_only else [],
+                    "check_sha256":_sha(report_bytes)}
+            (snap/"release.json").write_text(json.dumps(record,indent=2,default=str))
+        except Exception as e:
+            return _err(f"snapshot failed: {e}")
+        token=secrets.token_urlsafe(32)
+        _RELEASE_TOKENS[token]={**record,"expires_at":time.time()+600}
+        changed=sorted(k for k in set(local)|set(remote_hashes) if local.get(k)!=remote_hashes.get(k))
+        return json.dumps({"ok":True,"release_id":release_id,"generator":name,"token":token,
+                           "expires_in_s":600,"snapshot":str(snap),"visual":visual,
+                           "changed_files":changed,"deletion_set":record["deletion_set"],
+                           "local_only":sorted(set(local)-set(remote_hashes)),
+                           "next":"review changed_files/deletion_set, then generator_release_confirm(token)"},
+                          ensure_ascii=False,indent=2)
 
 async def _release_revalidate(token):
-    """Consume token; recompute local+remote hashes. Returns (record, error). Any drift invalidates."""
+    """Consume token; recompute local+remote+check artifact. (record, error). Any drift invalidates."""
     rec=_RELEASE_TOKENS.pop(token,None)
     if rec is None: return None,"unknown or already-used token; prepare again"
     if time.time()>rec["expires_at"]: return None,"token expired; prepare again"
-    if _local_hashes(rec["generator"])!=rec["local_hashes"]:
+    try: local=_local_hashes(rec["generator"])
+    except ValueError as e: return None,str(e)
+    if local!=rec["local_hashes"]:
         return None,"local content changed since prepare; token invalidated, prepare again"
+    snap=WORKSPACE.gen_dir(rec["generator"])/"releases"/rec["release_id"]
+    rep=snap/"check-report.json"
+    if not rep.is_file() or _sha(rep.read_bytes())!=rec["check_sha256"]:
+        return None,"check report artifact changed/missing; token invalidated, prepare again"
     _f,remote_hashes,_v,err=await _remote_state(rec["generator"])
     if err: return None,f"remote revalidation failed: {err}"
     if remote_hashes!=rec["remote_hashes"]:
         return None,"remote content changed since prepare; token invalidated, prepare again"
     return rec,None
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def generator_release_confirm(token: Annotated[str, Field(description='One-time token from generator_release_prepare')]) -> str:
+    """Guarded release stage 2: consume token, revalidate exact hashes under lock, publish via push_all pipeline
+    (delete only the bound deletion set), poll remote until hashes match prepared local content.
+    Never auto-rollbacks; verification failure reports uncertain state + rollback_available. Not push_all (unbound)."""
+    peek=_RELEASE_TOKENS.get(token)
+    if peek is None: return _err("unknown or already-used token; prepare again")
+    name=peek["generator"]
+    async with _SESSION_LOCK, _push_lock(name):
+        rec,err=await _release_revalidate(token)
+        if err: return _err(err)
+        snap=WORKSPACE.gen_dir(name)/"releases"/rec["release_id"]
+        def record(state,**kw):
+            rec.update({"state":state,**kw})
+            try: (snap/"release.json").write_text(json.dumps(
+                {k:v for k,v in rec.items() if k!="expires_at"},indent=2,default=str))
+            except Exception: pass
+        if name in _DRAFT_DIRTY:
+            record("refused_dirty_draft",error=_dirty_msg(name))
+            return _err(f"draft dirty ({_dirty_msg(name)}); reconcile, then prepare again",release_id=rec["release_id"])
+        if SESSION.generator_name!=name:
+            record("refused_no_session")
+            return _err(f"session not on {name}; start it, then prepare again",release_id=rec["release_id"])
+        push=json.loads(await _push_all_impl(name,False,rec["delete_remote_only"],False,False))
+        expected=rec["local_hashes"]; final=None; ferr=None
+        for _ in range(15):
+            _f,final,_v,ferr=await _remote_state(name)
+            if ferr is None and final==expected: break
+            await asyncio.sleep(2)
+        verified = ferr is None and final==expected
+        state="verified" if (verified and push.get("ok") is True) else "verification_failed"
+        record(state,push_ok=push.get("ok"),remote_matches=verified,
+               final_remote_hashes=final,verify_error=ferr,
+               rollback_available=True,rollback_performed=False,confirmed_at=time.time())
+        return json.dumps({"ok":state=="verified","release_status":state,"release_id":rec["release_id"],
+                           "generator":name,"push":push,"remote_matches":verified,
+                           "rollback_available":True,"rollback_performed":False,
+                           "snapshot":str(snap)},ensure_ascii=False,indent=2,default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def generator_release_status(name: Annotated[str, Field(description='Generator name')] = "") -> str:
@@ -3250,7 +3327,7 @@ TOOL_GROUPS = [
     ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph fetch_generators generator_version"),
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
-    ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo generator_release_prepare generator_release_status"),
+    ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo generator_release_prepare generator_release_status generator_release_confirm"),
     ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch generator_test generator_check"),
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),

@@ -17,7 +17,7 @@ Edit it on disk with structure-aware tools.
 Push it live. Save it for real. Generate images and text with Perchance’s own AI.  
 Then undo everything if you change your mind.
 
-**105 tools. Python. stdio.**  
+**106 tools. Python. stdio.**  
 Files on disk are the source of truth — not chat history.
 
 Built for long agent sessions that don’t lose context.
@@ -138,8 +138,8 @@ Call `help_tools` for the guided tour.
 ```bash
 python server.py --read-only     # 27 read-only tools only
 python server.py --profile=core  # 34 tools
-python server.py --profile=live  # 88 tools
-# default = full (105)
+python server.py --profile=live  # 89 tools
+# default = full (106)
 ```
 
 `eval_js` is opt-in even in live/full: set `PERCH_ALLOW_EVAL=1` in the server env to enable arbitrary JS in the authenticated editor page.
@@ -199,7 +199,7 @@ Both folders are gitignored. Never commit `.perchance-browser/`.
 - **Factory pipeline**: `factory_ship` creates, writes, pushes verified, audits, and screenshots a new generator in one call.
 - **Screenshots browser-free**: `generator_screenshot` downloads a generator's public og:image JPEG with sha256.
 - **Regression tests**: `generator_test` runs deterministic JSON suites (`tests/smoke.json` in the workspace) against the preview frame: click/fill/select/press/wait_for plus visible/text/count/attribute/url/console assertions, failure screenshots, no arbitrary JS and no eval opt-in. `factory_ship(run_tests=True)` gates the ship report on it.
-- **Guarded release (stage 1)**: `generator_release_prepare` runs the strict check (tests mandatory, screenshots mandatory for visual), snapshots full remote content locally, and issues a one-time 10-minute token bound to exact local+remote hashes; any drift invalidates it. `generator_release_status` shows release records and pending preparations. Publishing confirm lands next.
+- **Guarded release**: `generator_release_prepare` runs the strict check (tests mandatory, screenshots mandatory for visual), snapshots full remote content locally, and issues a one-time 10-minute token bound to exact local+remote hashes, the check artifact, and any approved remote-only deletion set; any drift invalidates it. `generator_release_confirm` revalidates under lock, publishes through the push pipeline, and polls remote until hashes match the prepared content, never auto-rolling back. `generator_release_status` shows release records and pending preparations.
 - **Pre-publish check**: `generator_check` runs workspace, stale/divergence, DSL analysis, publish audit, preview refresh + tests, and desktop/mobile screenshots in one remote-read-only pipeline with a local report. `ok:true` means every readiness condition passed: stale/divergence statuses and audit blockers fail the gate, refresh must succeed with a ready preview before tests, requested screenshots gate the result.
 - **Live-ops in one call**: `ops_report` ranks every generator you own by views, with top stats, workspace staleness, and community posts.
 - **Panes**: `main.pjs` (lists DSL) + `index.html`
