@@ -19,6 +19,7 @@ Stable public endpoints (documented in platform plugins):
 - POST /api/checkGeneratorOwnership {email, sessionToken, generatorName} (in-page only)
 - POST /api/getGeneratorPageData {generatorName} -> authoritative record + dependencies
 - GET /api/generatorAppManifest?name=NAME -> PWA manifest (not used)
+- GET /api/getGeneratorScreenshot?generatorName=NAME -> 302 to blobs.perchance.org/generator-screenshots/NAME (og:image JPEG)
 - Audited, not used: alc/ce/count/cv/ss/aiAgent clientLog (analytics/ad infra),
   getAccessCodeForAdPoweredStuff + serverPluginDevGrant (internal auth plumbing),
   clearCacheIfGeneratorOrImportsHaveBeenUpdated (cache check, returns bool)
@@ -588,6 +589,14 @@ class PerchanceAPI:
         if data.get("status") != "success":
             return {"ok": False, "error": data.get("status") or "unexpected response"}
         return {"ok": True, **(data.get("data") or {})}
+
+    async def generator_screenshot(self, name: str) -> dict[str, Any]:
+        """GET blobs.perchance.org/generator-screenshots/NAME -> og:image JPEG bytes."""
+        r = await self._send("GET", f"https://blobs.perchance.org/generator-screenshots/{name}")
+        if r.status_code != 200 or not r.content:
+            return {"ok": False, "name": name, "error": f"HTTP {r.status_code} (no screenshot?)"}
+        return {"ok": True, "name": name, "bytes": r.content,
+                "content_type": r.headers.get("content-type", "")}
 
     async def dynamic_meta(self, name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """GET /api/getDynamicMetaData?__generatorName=NAME&... -> rendered title/description/image."""

@@ -67,7 +67,7 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
@@ -1996,6 +1996,22 @@ async def community_posts(limit: Annotated[int, Field(description='Max posts to 
         return _err(str(e))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def generator_screenshot(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], path: Annotated[str, Field(description='Local path to save the JPEG; empty = workspace <name>/screenshot.jpg')] = "") -> str:
+    """Download a generator's public screenshot (the og:image Perchance serves for shared links) as a JPEG, browser-free. Use to see what a generator looks like without opening it, or to check its share preview image. Screenshot may lag recent edits. Not shot (live session screenshot of the open preview); not dynamic_meta (share title/description)."""
+    try:
+        data = await API.generator_screenshot(name)
+        if not data.get("ok"):
+            return _err(data.get("error") or "no screenshot", name=name)
+        raw = data["bytes"]
+        dest = Path(path) if path else WORKSPACE.root / name / "screenshot.jpg"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw)
+        return _ok(name=name, path=str(dest), bytes=len(raw),
+                   sha256=hashlib.sha256(raw).hexdigest(), content_type=data.get("content_type"))
+    except Exception as e:
+        return _err(str(e))
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def dynamic_meta(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], params_json: Annotated[str, Field(description='Optional JSON object of URL params the generator reads, e.g. {"char":"luna"}')] = "") -> str:
     """Rendered dynamic $meta for a generator: the title/description/image/robots a shared link with those URL params would show. Browser-free. Use to verify share previews for generators that set dynamic meta from URL params. Not generator_stats (static $meta + views); not audit_publish (local pre-publish checks)."""
     try:
@@ -2832,7 +2848,7 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts dynamic_meta stale_check import_graph fetch_generators generator_version"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph fetch_generators generator_version"),
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),

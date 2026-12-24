@@ -11,7 +11,7 @@
 
 ![perch demo](assets/demo-live.gif)
 
-Pull a generator's source without a browser, edit it on disk with structure-aware tools, push it back live, save it for real, and even call Perchance's own AI text/image plugins, all from your MCP client. 98 tools, Python, stdio.
+Pull a generator's source without a browser, edit it on disk with structure-aware tools, push it back live, save it for real, and even call Perchance's own AI text/image plugins, all from your MCP client. 99 tools, Python, stdio.
 
 Built so agents can work long sessions without losing context: **files on disk are the source of truth**, not chat history.
 
@@ -109,9 +109,9 @@ Termux gotchas:
 
 Inspecting a generator you don't own? Start read-only: `python server.py --read-only` (or `PERCH_READ_ONLY=1`).
 
-Only 25 browser-free read tools register (pull, fetch, outline, analyze, grep, diffs, history). No `eval_js`, no writes, no save, and no `start`, so there is no logged-in browser session for a prompt-injected generator to reach. The boundary is registration, not instructions to the model. Note `pull` still writes the local workspace copy; read-only means your Perchance account, not your disk. In read-only mode `pull` ignores `force=True`, so it cannot overwrite your local edits. Flags fail closed: an unknown flag or an unrecognized `PERCH_READ_ONLY` value stops the server with an error instead of silently registering everything.
+Only 27 browser-free read tools register (pull, fetch, outline, analyze, grep, diffs, history). No `eval_js`, no writes, no save, and no `start`, so there is no logged-in browser session for a prompt-injected generator to reach. The boundary is registration, not instructions to the model. Note `pull` still writes the local workspace copy; read-only means your Perchance account, not your disk. In read-only mode `pull` ignores `force=True`, so it cannot overwrite your local edits. Flags fail closed: an unknown flag or an unrecognized `PERCH_READ_ONLY` value stops the server with an error instead of silently registering everything.
 
-To trim context instead, `--profile=core` registers 32 tools (browser-free plus local edits), `--profile=live` registers 78 (adds live session, UI, sync, and undo), and the default `full` registers all 98. `PERCH_PROFILE` works too. Check any mode with `python server.py --read-only --tools`.
+To trim context instead, `--profile=core` registers 34 tools (browser-free plus local edits), `--profile=live` registers 82 (adds live session, UI, sync, and undo), and the default `full` registers all 99. `PERCH_PROFILE` works too. Check any mode with `python server.py --read-only --tools`.
 
 ### Registering with other clients
 
@@ -134,7 +134,7 @@ then start a new session or `/reload-mcp` and confirm with `hermes mcp test perc
 
 Run `perch doctor` (or `.venv/bin/python server.py doctor`): it checks
 Python, packages, browser, and workspace, then prints MCP config.
-`--tools` prints the tool summary (98 tools) and exits. From your MCP
+`--tools` prints the tool summary (99 tools) and exits. From your MCP
 client, call `workspace_status`; it answers immediately, no browser
 session needed. Works with `mcp` SDK v1 and v2 clients, no protocol
 configuration needed.
@@ -152,7 +152,7 @@ Undo that last push.
 
 | Group | Tools | Needs browser? |
 |---|---|---|
-| Read & analyze | `pull` `fetch_generator` `list_src` `get_src` `workspace_status` `read_local` `outline` `analyze_lists` `audit_age_gate` `audit_publish` `generator_stats` `recent_generators` `community_posts` `dynamic_meta` `check_ownership` `stale_check` `import_graph` `grep_source` `find_list` `history` | No |
+| Read & analyze | `pull` `fetch_generator` `list_src` `get_src` `workspace_status` `read_local` `outline` `analyze_lists` `audit_age_gate` `audit_publish` `generator_stats` `recent_generators` `community_posts` `generator_screenshot` `dynamic_meta` `check_ownership` `stale_check` `import_graph` `grep_source` `find_list` `history` | No |
 | Edit locally | `edit_list` `patch_local` `fork_generator` `snapshot_generator` `write_local` `write_file_local` `read_file_local` `move_src` `diff_local` `diff_src` | No |
 | Live session | `start` `status` `stop` `navigate` `read_live` `write_live` `patch_live` `copy_lines` `refresh` `console_errors` | Yes |
 | Sync & save | `init_src_draft` `list_src_live` `read_src_live` `write_src_live` `delete_src_live` `move_src_live` `push_src` `push_all` `save_live` `undo` | Yes |
