@@ -1211,6 +1211,13 @@ async def _push_all_impl(name: Annotated[str, Field(description='Generator name,
     verified_src = True if panes_only else (bool(after_src.get("ok")) and set(after_files) == expected_src and all(
         int((after_files[k] or {}).get("size") or -1) == local_src[k]["size"]
         for k in local_src))
+    if verified_src and not panes_only and local_src:
+        for _k in local_src:  # M1: remote bytes must hash-match local bytes
+            _remote = await API.fetch_src_file(name, _k)
+            _local_sha = hashlib.sha256((gen_dir / "src" / _k).read_bytes()).hexdigest()
+            if not _remote.get("ok") or _remote.get("sha256") != _local_sha:
+                verified_src = False
+                break
     if verified_panes and panes_only:
         _bp = gen_dir / ".perch-baseline.json"
         _base = {}
@@ -2342,7 +2349,7 @@ def _collab_key_of(data):
     return None
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-async def collab_key(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", validate_key: Annotated[str, Field(description='Optional collab key to validate instead of fetching yours')] = "") -> str:
+async def collab_key(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", validate_key: Annotated[str, Field(description='Optional collab key to validate instead of fetching yours')] = "", reveal: Annotated[bool, Field(description='Show the actual key/link (secret-bearing); default redacted')] = False) -> str:
     """Get the collab edit key/link for an owned generator, or validate a key with validate_key. The key is a bearer credential: anyone with the link can edit, treat it like a password and never write it to workspace files. Requires start first (validate_key is public). Not check_ownership (account owns it?); not set_generator_privacy (public/private)."""
     gen = name or SESSION.generator_name
     if validate_key:
@@ -2354,18 +2361,18 @@ async def collab_key(name: Annotated[str, Field(description='Generator name; emp
                 urllib.request.Request(url, headers={"User-Agent": "perch-mcp"}), timeout=30).read())
             return json.dumps({"ok": True, "generator": gen, "response": json.loads(blob)}, ensure_ascii=False, indent=2)
         except Exception as e:
-            return _err(f"validate failed: {e}", generator=gen)
+            return _err("validate failed: " + str(e).replace(validate_key, "<redacted>"), generator=gen)
     data, err = await _account_call("/api/getCollabEditKey",
         f"{{generatorName:{json.dumps(name)} || window.generatorName, editKey:''}}")
     if err: return err
     key = _collab_key_of(data)
-    return json.dumps({"ok": data.get("status") == "success", "generator": gen, "key": key,
-                       "link": f"https://perchance.org/{gen}#edit:collab={key}" if key and gen else None,
+    return json.dumps({"ok": data.get("status") == "success", "generator": gen, "key": key if reveal else ("<redacted, pass reveal=true>" if key else None), "secret_bearing": bool(key), "revealed": bool(reveal and key),
+                       "link": f"https://perchance.org/{gen}#edit:collab={key}" if key and gen and reveal else None,
                        "response": {k: v for k, v in data.items() if k not in ("key", "collabEditKey")}},
                       ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
-async def collab_key_regenerate() -> str:
+async def collab_key_regenerate(reveal: Annotated[bool, Field(description='Show the new key/link (secret-bearing); default redacted')] = False) -> str:
     """Rotate the collab edit key for the generator open in the live session. The old link stops working immediately. Requires start on that generator (needs its live Yjs doc). Returns the new key/link, a bearer credential, treat like a password. Not collab_key (read current); not collab_key_delete (disable collab entirely)."""
     if not SESSION.running: return _err("No live session. Call start first.")
     cur, err = await _account_call("/api/getCollabEditKey",
@@ -2393,8 +2400,8 @@ async def collab_key_regenerate() -> str:
     data = result.get("result") if isinstance(result, dict) else result
     key = _collab_key_of(data) if isinstance(data, dict) else None
     gen = SESSION.generator_name
-    return json.dumps({"ok": bool(key), "generator": gen, "key": key,
-                       "link": f"https://perchance.org/{gen}#edit:collab={key}" if key else None,
+    return json.dumps({"ok": bool(key), "generator": gen, "key": key if reveal else ("<redacted, pass reveal=true>" if key else None), "secret_bearing": bool(key), "revealed": bool(reveal and key),
+                       "link": f"https://perchance.org/{gen}#edit:collab={key}" if key and reveal else None,
                        "response": {k: v for k, v in data.items() if k != "key"} if isinstance(data, dict) else data},
                       ensure_ascii=False, indent=2, default=str)
 
