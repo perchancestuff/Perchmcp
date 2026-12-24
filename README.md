@@ -34,6 +34,7 @@ flowchart LR
 - **Undo anything**: a snapshot of the remote panes is taken before every applied `push_all`; `history` lists them, `undo` restores one and re-saves with hash verification. Ctrl+Z for agent edits
 - **Sync everything**: `push_all` sends panes + `src/` up in one reviewed, dry-run-first plan and verifies the save by hash
 - **Drive the live editor**: Playwright session for preview, screenshots, clicks, eval, and console errors
+- **Run your account**: `list_my_generators`, `create_generator`, `duplicate_generator`, `rename_generator`, guarded `delete_generator`, privacy, private notes, folders, src revisions, diff patches, and `download_generator` (standalone HTML export), all through the signed-in live session, token never leaves the browser
 - **See the platform**: `recent_generators` feed, `generator_stats`, `stale_check` (local vs remote), `import_graph`, `check_ownership`, community posts
 - **Audit before you ship**: `audit_publish` checklist and `audit_age_gate` for adult generators
 - **Generate with Perchance AI**: `generate_text` / `generate_image` through the plugins inside your live generator
@@ -159,6 +160,7 @@ Undo that last push.
 | Perchance AI | `generate_image` `generate_text` | Yes |
 | Plugins | `super_fetch` `kv_get` `kv_set` `kv_delete` `kv_keys` `editable_set` `editable_get` `dynamic_import` `comments_embed` `server_set_code` `server_rpc` `server_message` | Yes |
 | Sharing & meta | `upload_public` `upload_perchance` `delete_upload` `help_tools` | No |
+| Account | `check_ownership` `list_my_generators` `create_generator` `duplicate_generator` `download_generator` `rename_generator` `delete_generator` `set_generator_privacy` `get_private_notes` `set_private_notes` `generator_folders` `src_revisions` `diff_patches` | Yes, except `download_generator` |
 
 Call `help_tools` from your client for the guided tour.
 
