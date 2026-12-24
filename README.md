@@ -138,8 +138,8 @@ Call `help_tools` for the guided tour.
 ```bash
 python server.py --read-only     # 27 read-only tools only
 python server.py --profile=core  # 34 tools
-python server.py --profile=live  # 89 tools
-# default = full (106)
+python server.py --profile=live  # 72 tools (default)
+python server.py --profile=full  # 106 tools, adds account/admin/plugin wrappers
 ```
 
 `eval_js` is opt-in even in live/full: set `PERCH_ALLOW_EVAL=1` in the server env to enable arbitrary JS in the authenticated editor page.

@@ -3,7 +3,7 @@
 Usage: python tests/test_plugins.py [generator]   (default fyk0m5rtak)
 Needs the browser profile logged into an account that can save it.
 """
-import asyncio, json, sys
+import asyncio, json, os, sys
 from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -35,7 +35,7 @@ async def call(s, name, args=None, timeout=120):
 async def main():
     params = StdioServerParameters(
         command=sys.executable,
-        args=[str(Path(__file__).resolve().parent.parent / "server.py")])
+        args=[str(Path(__file__).resolve().parent.parent / "server.py")], env={**os.environ, "PERCH_PROFILE": "full"})
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as s:
             await s.initialize()

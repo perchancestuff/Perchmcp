@@ -66,12 +66,12 @@ mcp = FastMCP(
 # remote writes, and no logged-in browser to abuse. pull and auto-pulling
 # read tools still write the local workspace copy; force is stripped. --profile core|live|full
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
-# live adds the session/UI/sync tools, full (default) is everything.
+# live (default) adds session/UI/sync/release tools; full adds account/admin/plugin tools.
 import os as _os
 _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm".split())
-_PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch collab_key collab_key_regenerate collab_key_delete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm".split())
+_PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
 if _env_ro in ("1","true","yes","on"): _READONLY=True
