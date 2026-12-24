@@ -2512,10 +2512,10 @@ async def _release_revalidate(token):
     return rec,payload,None
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
-async def generator_release_confirm(token: Annotated[str, Field(description='One-time token from generator_release_prepare')]) -> str:
+async def generator_release_confirm(token: Annotated[str, Field(description='One-time token from generator_release_prepare')], rollback_on_failure: Annotated[bool, Field(description='Opt-in: on verification failure with known partial remote state, restore pre-release snapshot and verify original hashes')] = False) -> str:
     """Guarded release stage 2: consume token, revalidate exact hashes under lock, publish via push_all pipeline
     (delete only the bound deletion set), poll remote until hashes match prepared local content.
-    Never auto-rollbacks; verification failure reports uncertain state + snapshot_available (rollback not implemented). Not push_all (unbound)."""
+    Rollback only if rollback_on_failure and final remote is known partial state (neither expected nor original); restores snapshot, deletes release-added src, verifies original hashes. Not push_all (unbound)."""
     peek=_RELEASE_TOKENS.get(token)
     if peek is None: return _err("unknown or already-used token; prepare again")
     name=peek["generator"]
@@ -2563,24 +2563,58 @@ async def generator_release_confirm(token: Annotated[str, Field(description='One
                 await asyncio.sleep(2)
         except Exception as e:
             _p=record("outcome_unknown",error=f"{type(e).__name__}: {e}"[:500],
-                      snapshot_available=True,rollback_available=False,rollback_performed=False,
+                      snapshot_available=True,rollback_available=True,rollback_performed=False,
                       confirmed_at=time.time())
             return _err("publish/verify raised; remote state unknown, inspect before retrying",
                         release_status="outcome_unknown" if _p else "outcome_unknown_record_persist_failed",
                         release_id=rec["release_id"],record_persisted=_p,
-                        snapshot_available=True,rollback_available=False)
+                        snapshot_available=True,rollback_available=True)
         verified = ferr is None and final==expected
         state="verified" if (verified and push.get("ok") is True) else "verification_failed"
+        rb={"rollback_performed":False,"rollback_ok":None,"rollback_error":None}
+        if state=="verification_failed" and rollback_on_failure:
+            if ferr is not None or final is None:
+                rb["rollback_error"]="final remote unknown; rollback refused, inspect first"
+            elif final==rec["remote_hashes"]:
+                rb["rollback_error"]="remote already at original hashes; nothing to roll back"
+            elif final==expected:
+                rb["rollback_error"]="remote matches expected but push not ok; rollback refused, inspect first"
+            else:
+                try:
+                    rp={}
+                    for rel,h in rec["remote_hashes"].items():
+                        f=snap/"remote"/rel
+                        if f.is_symlink() or not f.is_file() or _sha(f.read_bytes())!=h:
+                            raise ValueError(f"snapshot {rel} changed/missing; rollback refused")
+                        rp[rel]=f.read_bytes()
+                    added=sorted(k for k in set(rec["local_hashes"])-set(rec["remote_hashes"]) if k.startswith("src/"))
+                    rb["rollback_performed"]=True
+                    rpush=json.loads(await _push_all_impl(name,False,bool(added),False,False,payload=rp,delete_allowlist=added))
+                    rfinal=None; rerr=None
+                    for _ in range(15):
+                        _f,rfinal,_v,rerr=await _remote_state(name)
+                        if rerr is None and rfinal==rec["remote_hashes"]:
+                            _f2,rf2,_v2,re2=await _remote_state(name)
+                            if re2 is None and rf2==rec["remote_hashes"]: break
+                            rfinal,rerr=rf2,re2
+                        await asyncio.sleep(2)
+                    rb["rollback_ok"]=bool(rpush.get("ok") is True and rerr is None and rfinal==rec["remote_hashes"])
+                    rb["rollback_push"]=rpush; rb["rollback_final_hashes"]=rfinal; rb["rollback_verify_error"]=rerr
+                    state="rolled_back" if rb["rollback_ok"] else "rollback_failed"
+                    final=rfinal
+                except Exception as e:
+                    rb["rollback_ok"]=False; rb["rollback_error"]=f"{type(e).__name__}: {e}"[:500]
+                    if rb["rollback_performed"]: state="rollback_failed"
         persisted=record(state,push_ok=push.get("ok"),remote_matches=verified,
                final_remote_hashes=final,verify_error=ferr,
-               snapshot_available=True,rollback_available=False,rollback_performed=False,
-               confirmed_at=time.time())
+               snapshot_available=True,rollback_available=True,rollback_requested=bool(rollback_on_failure),
+               confirmed_at=time.time(),**rb)
         if not persisted:
             state=state+"_record_persist_failed"
         return json.dumps({"ok":state=="verified","release_status":state,"release_id":rec["release_id"],
                            "generator":name,"push":push,"remote_matches":verified,
                            "record_persisted":persisted,
-                           "snapshot_available":True,"rollback_available":False,"rollback_performed":False,
+                           "snapshot_available":True,"rollback_available":True,"rollback_requested":bool(rollback_on_failure),**rb,
                            "snapshot":str(snap)},ensure_ascii=False,indent=2,default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
