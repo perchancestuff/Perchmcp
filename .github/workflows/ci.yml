@@ -26,3 +26,5 @@ jobs:
         run: python tests/test_smoke.py
       - name: Tool banner
         run: python server.py --tools
+      - name: Registry contract
+        run: python scripts/check_registry.py

@@ -9,7 +9,7 @@
 Every MCP tool is available by name. Results are parsed dicts.
 Live/account tools still need start() first, same as MCP.
 """
-import asyncio, json, sys
+import asyncio, inspect, json, sys
 if not hasattr(sys, "_perch_argv_saved"):
     sys._perch_argv_saved = sys.argv[:]
     sys.argv = [sys.argv[0]]  # keep server.py flag parsing out of your app
@@ -17,7 +17,7 @@ import server as _server
 
 def _tools():
     return {n: f for n, f in vars(_server).items()
-            if asyncio.iscoroutinefunction(f) and not n.startswith("_")}
+            if inspect.iscoroutinefunction(f) and not n.startswith("_")}
 
 TOOLS = sorted(_tools())
 

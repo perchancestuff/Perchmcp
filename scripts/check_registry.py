@@ -1,3 +1,4 @@
+import inspect
 """Registry contract: banner groups, profiles, and tool functions must agree."""
 import sys, re, pathlib, asyncio
 sys.argv = [sys.argv[0]]
@@ -5,7 +6,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 import server
 
 tools = {n for n, f in vars(server).items()
-         if asyncio.iscoroutinefunction(f) and not n.startswith("_")}
+         if inspect.iscoroutinefunction(f) and not n.startswith("_")}
 src = pathlib.Path(server.__file__).read_text()
 groups = [(n, t.split()) for n, t in
           re.findall(r'\(\s*"(Read & analyze|Edit locally|Live session|Sync & save|UI automation|Perchance AI|Plugins|Sharing & meta|Account)"\s*,\s*"([a-z_ ]+)"\s*\)', src)]
