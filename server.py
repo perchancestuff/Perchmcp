@@ -67,9 +67,9 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2251,6 +2251,140 @@ async def download_generator(name: Annotated[str, Field(description='Generator n
                sha256=hashlib.sha256(blob).hexdigest(),
                head=blob[:200].decode("utf-8", "replace") if "zip" not in ctype else None)
 
+
+def _collab_key_of(data):
+    if isinstance(data, dict):
+        for k in ("key", "collabEditKey", "editKey", "collabKey"):
+            if data.get(k): return data[k]
+    return None
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def collab_key(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", validate_key: Annotated[str, Field(description='Optional collab key to validate instead of fetching yours')] = "") -> str:
+    """Get the collab edit key/link for an owned generator, or validate a key with validate_key. The key is a bearer credential: anyone with the link can edit, treat it like a password and never write it to workspace files. Requires start first (validate_key is public). Not check_ownership (account owns it?); not set_generator_privacy (public/private)."""
+    gen = name or SESSION.generator_name
+    if validate_key:
+        import urllib.request, urllib.parse
+        url = ("https://perchance.org/api/validateCollabEditKey?generatorName="
+               + urllib.parse.quote(gen or "") + "&key=" + urllib.parse.quote(validate_key))
+        try:
+            blob = await asyncio.to_thread(lambda: urllib.request.urlopen(
+                urllib.request.Request(url, headers={"User-Agent": "perch-mcp"}), timeout=30).read())
+            return json.dumps({"ok": True, "generator": gen, "response": json.loads(blob)}, ensure_ascii=False, indent=2)
+        except Exception as e:
+            return _err(f"validate failed: {e}", generator=gen)
+    data, err = await _account_call("/api/getCollabEditKey",
+        f"{{generatorName:{json.dumps(name)} || window.generatorName, editKey:''}}")
+    if err: return err
+    key = _collab_key_of(data)
+    return json.dumps({"ok": data.get("status") == "success", "generator": gen, "key": key,
+                       "link": f"https://perchance.org/{gen}#edit:collab={key}" if key and gen else None,
+                       "response": {k: v for k, v in data.items() if k not in ("key", "collabEditKey")}},
+                      ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def collab_key_regenerate() -> str:
+    """Rotate the collab edit key for the generator open in the live session. The old link stops working immediately. Requires start on that generator (needs its live Yjs doc). Returns the new key/link, a bearer credential, treat like a password. Not collab_key (read current); not collab_key_delete (disable collab entirely)."""
+    if not SESSION.running: return _err("No live session. Call start first.")
+    cur, err = await _account_call("/api/getCollabEditKey",
+        "{generatorName:window.generatorName, editKey:''}")
+    if err: return err
+    expected = _collab_key_of(cur)
+    js = f"""async () => {{
+      const user = window.app?.store?.data?.user || {{}};
+      if (!user.email || !user.sessionToken) return {{status:'not-signed-in'}};
+      if (!window.Yjs || !window.yDoc) return {{status:'no-yjs-doc'}};
+      const bytes = window.Yjs.encodeStateAsUpdate(window.yDoc);
+      let bin = ''; const n = 32768;
+      for (let o = 0; o < bytes.length; o += n) bin += String.fromCharCode(...bytes.subarray(o, o + n));
+      const body = {{generatorName:window.generatorName, email:user.email, sessionToken:user.sessionToken,
+        editKey:'', yjsUpdateBase64:btoa(bin), expectedCollabEditKey:{json.dumps(expected)}}};
+      for (let i = 0; i < 2; i++) {{
+        const data = await fetch('/api/regenerateCollabEditKey', {{method:'POST',
+          headers:{{'Content-Type':'application/json'}}, body:JSON.stringify(body),
+          signal:AbortSignal.timeout?.(25000)}}).then(r => r.json()).catch(() => ({{status:'fetch-failed'}}));
+        if (data.status !== 'retry') return data;
+      }}
+      return {{status:'retry-exhausted'}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="page")
+    data = result.get("result") if isinstance(result, dict) else result
+    key = _collab_key_of(data) if isinstance(data, dict) else None
+    gen = SESSION.generator_name
+    return json.dumps({"ok": bool(key), "generator": gen, "key": key,
+                       "link": f"https://perchance.org/{gen}#edit:collab={key}" if key else None,
+                       "response": {k: v for k, v in data.items() if k != "key"} if isinstance(data, dict) else data},
+                      ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def collab_key_delete(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "") -> str:
+    """Disable collab editing for an owned generator by deleting its collab edit key. Existing collab links stop working. Requires start first. Not collab_key_regenerate (rotate, collab stays on); not delete_generator (deletes the generator)."""
+    fields = f"{{generatorName:{json.dumps(name)} || window.generatorName, editKey:''}}"
+    data, err = await _account_call("/api/deleteCollabEditKey", fields)
+    if err: return err
+    if data.get("status") != "success":
+        cur, _ = await _account_call("/api/getCollabEditKey",
+            f"{{generatorName:{json.dumps(name)} || window.generatorName, editKey:''}}")
+        key = _collab_key_of(cur or {})
+        if key:
+            data, err = await _account_call("/api/deleteCollabEditKey",
+                f"{{generatorName:{json.dumps(name)} || window.generatorName, editKey:{json.dumps(key)}}}")
+            if err: return err
+    return json.dumps({"ok": data.get("status") == "success",
+                       "generator": name or SESSION.generator_name, "response": data},
+                      ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def fetch_generators(names: Annotated[str, Field(description='Comma or space separated generator names')], max_chars: Annotated[int, Field(description='Max code chars per generator to include; 0 = summary only')] = 0) -> str:
+    """Bulk-fetch many public generators in one call via getGeneratorsAndDependencies: per generator, existence, code/modelText lengths, edit times. Browser-free, read-only. Set max_chars to include truncated code. Not fetch_generator (one generator, full source); not pull (writes workspace); not import_graph (walks imports)."""
+    import urllib.request, urllib.parse
+    wanted = [n for n in re.split(r"[\s,]+", names.strip()) if n]
+    if not wanted: return _err("No names given")
+    url = "https://perchance.org/api/getGeneratorsAndDependencies?generatorNames=" + ",".join(
+        urllib.parse.quote(n) for n in wanted)
+    try:
+        blob = await asyncio.to_thread(lambda: urllib.request.urlopen(
+            urllib.request.Request(url, headers={"User-Agent": "perch-mcp"}), timeout=60).read())
+        data = json.loads(blob)
+    except Exception as e:
+        return _err(f"bulk fetch failed: {e}", names=wanted)
+    gens = data.get("generators") or {}
+    out = {}
+    for n in wanted:
+        g = gens.get(n)
+        if not isinstance(g, dict):
+            out[n] = {"exists": False}; continue
+        code = g.get("code") if isinstance(g.get("code"), str) else g.get("modelText") or ""
+        entry = {"exists": True, "code_chars": len(code),
+                 "keys": sorted(g.keys())[:25],
+                 "lastEditTime": g.get("lastEditTime"), "saveCount": g.get("saveCount")}
+        if max_chars > 0: entry["code"] = code[:max_chars]
+        out[n] = entry
+    return json.dumps({"ok": True, "count": len(wanted), "found": sum(1 for v in out.values() if v["exists"]),
+                       "generators": out}, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def generator_version(name: Annotated[str, Field(description='Generator name to check')]) -> str:
+    """Cheap existence/version check via generatorPageDataVersion: id, lastEditTime, saveCount, editorPayloadRevision, schema, without fetching source. Browser-free, read-only. Use to check a name is taken or whether a generator changed since a known version. Not generator_stats (full public info); not stale_check (workspace vs remote)."""
+    import urllib.request, urllib.parse, urllib.error
+    url = "https://perchance.org/api/generatorPageDataVersion/" + urllib.parse.quote(name)
+    def grab():
+        try:
+            with urllib.request.urlopen(urllib.request.Request(
+                    url, headers={"User-Agent": "perch-mcp"}), timeout=30) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+    try:
+        status, blob = await asyncio.to_thread(grab)
+    except Exception as e:
+        return _err(f"version check failed: {e}", name=name)
+    if status in (400, 404):
+        return json.dumps({"ok": True, "name": name, "exists": False}, indent=2)
+    try: data = json.loads(blob)
+    except Exception: data = {"raw": blob[:200].decode("utf-8", "replace")}
+    return json.dumps({"ok": status == 200, "name": name, "exists": status == 200,
+                       "version": data}, ensure_ascii=False, indent=2, default=str)
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def stale_check(name: Annotated[str, Field(description='Generator name; empty = every generator in the workspace')] = "") -> str:
     """Check workspace copies against remote: per generator, whether local files changed since last pull, whether remote changed since last pull, or both (conflict risk before push_all). Browser-free, read-only. Use before pushing, or after editing in the browser. Not workspace_status (local only); not pull (overwrites local); not diff_local (line diff for one generator)."""
@@ -2533,7 +2667,7 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts dynamic_meta stale_check import_graph"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts dynamic_meta stale_check import_graph fetch_generators generator_version"),
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),
@@ -2541,7 +2675,7 @@ TOOL_GROUPS = [
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
-    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator"),
+    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete"),
 ]
 
 def _pretty_tools() -> None:
