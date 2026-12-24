@@ -129,7 +129,7 @@ Undo that last push.
 | Plugins | 12 | Yes |
 | Account & meta | 21 | Mixed |
 | Sharing & meta | 4 | Mixed |
-| **Total** | **105** | |
+| **Total** | **106** | |
 
 Call `help_tools` for the guided tour.
 

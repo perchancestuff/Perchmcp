@@ -693,6 +693,7 @@ async def stop() -> str:
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 @_serialize_session
 async def navigate(url: Annotated[str, Field(description='Full URL to open or fetch')]) -> str:
+    _SESSION_EPOCH[0] += 1  # page context change invalidates check evidence
     """Navigate the live browser page to a full URL. Recovery tool: clear a Cloudflare challenge or return to the editor. Requires a running live session (start first); navigation loses unsaved live-editor state, so save_live first if edits pending. Not start (opens a generator session); not super_fetch (fetches without a browser)."""
     return json.dumps(await SESSION.navigate(url), ensure_ascii=False, indent=2)
 
@@ -2457,9 +2458,11 @@ async def generator_release_confirm(token: Annotated[str, Field(description='One
                         {k:v for k,v in rec.items() if k!="expires_at"},indent=2,default=str))
                     fh.flush(); os.fsync(fh.fileno())
                 tmp.replace(snap/"release.json")
+                dfd=os.open(snap,os.O_RDONLY)
                 try:
-                    dfd=os.open(snap,os.O_RDONLY); os.fsync(dfd); os.close(dfd)
-                except Exception: pass
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
                 return True
             except Exception:
                 return False
