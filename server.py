@@ -731,7 +731,7 @@ async def copy_lines(start_line: Annotated[int, Field(description='First line to
         if pane not in ("model", "output"):
             return _err(f"pane must be model|output, got {pane!r}")
     src = await EDITOR.read_live_pane(from_pane)
-    if not src.get("ok") or not isinstance(src.get("content"), str):
+    if not src.get("ok") or src.get("source")!="live" or not isinstance(src.get("content"), str):
         return _err(f"could not read {from_pane} pane: {src.get('error')}")
     lines = src["content"].splitlines(keepends=True)
     end = end_line if end_line is not None else start_line
@@ -741,7 +741,7 @@ async def copy_lines(start_line: Annotated[int, Field(description='First line to
     if chunk and not chunk.endswith("\n"):
         chunk += "\n"
     dst = await EDITOR.read_live_pane(to_pane)
-    if not dst.get("ok") or not isinstance(dst.get("content"), str):
+    if not dst.get("ok") or dst.get("source")!="live" or not isinstance(dst.get("content"), str):
         return _err(f"could not read {to_pane} pane: {dst.get('error')}")
     dst_lines = dst["content"].splitlines(keepends=True)
     at = len(dst_lines) if after_line is None else after_line
@@ -804,7 +804,9 @@ async def delete_src_live(path: Annotated[str, Field(description='File path, rel
 
 
 def _gen_dir(name: str) -> Path:
-    return WORKSPACE.path_for(name).resolve()
+    _d=WORKSPACE.path_for(name)
+    if _d.is_symlink(): raise ValueError(f"generator dir is a symlink, refusing: {_d}")
+    return _d.resolve()
 
 def _write_baseline(gen_dir: Path, preserve: dict | None = None, files_override: dict | None = None) -> int:
     """Record current workspace file hashes as the pull/push baseline."""
@@ -941,16 +943,16 @@ async def move_src_live(old_path: Annotated[str, Field(description='Current file
                       ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
-async def push_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True, force: Annotated[bool, Field(description='Reconcile a dirty draft left by a failed push')] = False) -> str:
+async def push_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True, force: Annotated[bool, Field(description='Reconcile a dirty draft left by a failed push')] = False, overwrite_remote: Annotated[bool, Field(description='Overwrite remote src that diverged from pull baseline')] = False) -> str:
     """Sync local src/ up to the generator. Serialized per generator; see push_all for panes+src in one plan."""
     if dry_run:
-        return await _push_src_impl(name, dry_run, delete, save)
+        return await _push_src_impl(name, dry_run, delete, save, check_baseline=not overwrite_remote)
     async with _maybe_session(name), _push_lock(name):
         if name in _DRAFT_DIRTY and not force:
             return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff_src/pull, or save_live force=true to accept the draft as-is. A src-only push does not clear a panes-dirty flag.", draft_dirty=True)
-        return await _push_src_impl(name, dry_run, delete, save)
+        return await _push_src_impl(name, dry_run, delete, save, check_baseline=not overwrite_remote)
 
-async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=None, delete_allowlist=None) -> str:
+async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=None, delete_allowlist=None, check_baseline=False) -> str:
     """Sync local .perchance-workspace/<name>/src/ up to the generator.
 
     Diffs local files against the saved srcManifest (browser-free):
@@ -1004,6 +1006,20 @@ async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=No
             return _ok(name=name, dry_run=True, plan=plan,
                    note="Re-run with dry_run=false to apply"
                         + ("; deletes also need delete=true." if deletes else "."))
+    if check_baseline and (adds or changed or (delete and deletes)):
+        _bp=_gen_dir(name)/".perch-baseline.json"; _base={}
+        if _bp.is_file():
+            try: _base=json.loads(_bp.read_text()).get("files",{})
+            except Exception: _base={}
+        _div=[]
+        if not _base: _div.append({"file":".perch-baseline.json","note":"no pull baseline; pull first or overwrite_remote=true"})
+        for _path in changed+(deletes if delete else []):
+            _got=await API.fetch_src_file(name,_path)
+            if not _got.get("ok") or _got.get("sha256")!=_base.get(f"src/{_path}"):
+                _div.append({"file":f"src/{_path}","note":"remote src changed since pull or could not verify"})
+        for _path in adds:
+            if f"src/{_path}" in _base: _div.append({"file":f"src/{_path}","note":"deleted remotely since pull, push would re-add"})
+        if _div: return _err("Remote src diverged from pull baseline; pull to inspect or overwrite_remote=true", plan=plan, remote_diverged=_div)
     apply_deletes = deletes if delete else []
     if delete_allowlist is not None and sorted(apply_deletes)!=sorted(delete_allowlist):
         return _err("delete plan differs from prepared allowlist; refusing",
@@ -1016,6 +1032,15 @@ async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=No
         return _err(f"Live session is not on '{name}' "
                     f"(running={SESSION.running}, generator={SESSION.generator_name}). "
                     f"Call start first.", plan=plan)
+    _snap=None
+    if changed or apply_deletes:
+        import time as _t
+        _snap=_gen_dir(name)/".history"/f"src-pre-push-{int(_t.time())}"
+        for _path in changed+apply_deletes:
+            _got=await API.fetch_src_file(name,_path)
+            if not _got.get("ok"): return _err(f"could not snapshot remote src/{_path}; refusing to overwrite", plan=plan)
+            _dest=_snap/_path; _dest.parent.mkdir(parents=True,exist_ok=True)
+            _dest.write_bytes(base64.b64decode(_got["content_b64"]) if _got.get("binary") else (_got.get("content") or "").encode())
     results: dict[str, Any] = {}
     for path in adds + changed:
         results[path] = await EDITOR.write_src_live(
@@ -1044,6 +1069,10 @@ async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=No
     verified = after.get("ok") and set(after_files) == expected and all(
         int((after_files[k] or {}).get("size") or -1) == local[k]["size"]
         for k in local)
+    if verified:
+        for _k in local:
+            _got=await API.fetch_src_file(name,_k)
+            if not _got.get("ok") or _got.get("sha256")!=local[_k]["sha256"]: verified=False; break
     _payload = dict(name=name, dry_run=False, applied=True, plan=plan,
                     skipped_deletes=skipped_deletes, results=results,
                     save=SESSION._redact_obj(save_res), manifest_after=after,
@@ -1053,6 +1082,15 @@ async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=No
         return _err("Src push applied and saved but verification failed; "
                     "re-pull or diff_src before pushing again.", **_payload)
     _clear_dirty(name, {"src"})
+    if payload is None:
+        _bp=_gen_dir(name)/".perch-baseline.json"; _merged={}
+        if _bp.is_file():
+            try: _merged=json.loads(_bp.read_text()).get("files",{})
+            except Exception: _merged={}
+        for _k,_v in local.items(): _merged[f"src/{_k}"]=_v["sha256"]
+        for _k in apply_deletes: _merged.pop(f"src/{_k}",None)
+        _payload["baseline_files"]=_write_baseline(_gen_dir(name),files_override=_merged)
+    _payload["src_snapshot"]=str(_snap) if _snap else None
     return _ok(**_payload)
 
 
@@ -1592,7 +1630,7 @@ async def batch(steps_json: Annotated[str, Field(description='JSON array of UI a
             lines = data["content"].splitlines()
             if action == "read":
                 off = max(1, step.get("offset", 1)); lim = step.get("limit", 100)
-                return {"ok": True, "pane": step.get("pane", "model"),
+                return {"ok": True, "source": data.get("source"), "pane": step.get("pane", "model"),
                         "offset": off, "total_lines": len(lines),
                         "lines": lines[off-1:off-1+lim]}
             flags = re.IGNORECASE if step.get("ignore_case", True) else 0
@@ -3334,7 +3372,7 @@ async def server_set_code(code: Annotated[str, Field(description='Server-side Ja
         return _err(f"Draft for '{_g}' is dirty ({_dirty_msg(_g)}); refusing to save a possibly partially-applied push. Reconcile with push_all/push_src force=true, or pass force=true here to accept the draft as-is.", draft_dirty=True)
     model = await EDITOR.read_live_pane("model")
     html = await EDITOR.read_live_pane("html")
-    if not model.get("ok") or not html.get("ok"):
+    if not model.get("ok") or not html.get("ok") or model.get("source")!="live" or html.get("source")!="live":
         return _err("Could not read live panes", model=model, html=html)
     out = {}
     if "createServerSocket" not in model["content"]:

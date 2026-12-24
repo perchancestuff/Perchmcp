@@ -400,10 +400,12 @@ class BrowserSession:
                           if f != self._page.main_frame]
                 # Generator runtime lives on a hashed perchance.org
                 # subdomain frame; skip about:srcdoc helper frames.
+                from urllib.parse import urlparse as _up
                 target = next((f for f in frames
-                               if f.url.startswith("http")
-                               and "perchance.org" in f.url),
-                              frames[0] if frames else target)
+                               if (_up(f.url).hostname or "") == "perchance.org"
+                               or (_up(f.url).hostname or "").endswith(".perchance.org")), None)
+                if target is None:
+                    return {"ok": False, "error": "no trusted perchance.org preview frame; refusing arbitrary frame", "frame": frame}
             result = await target.evaluate(js)
             return {
                 "ok": True,
@@ -423,7 +425,8 @@ class BrowserSession:
     def _preview_frame(self):
         if not self.running or not self._page: return None
         frames=[f for f in self._page.frames if f!=self._page.main_frame]
-        return next((f for f in frames if f.url.startswith("http") and "perchance.org" in f.url), None)
+        from urllib.parse import urlparse as _up
+        return next((f for f in frames if (_up(f.url).hostname or "")=="perchance.org" or (_up(f.url).hostname or "").endswith(".perchance.org")), None)
     async def preview_click(self, selector, timeout=5000):
         fr=self._preview_frame()
         if not fr: return {"ok":False,"error":"no preview frame"}

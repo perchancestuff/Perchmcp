@@ -263,6 +263,8 @@ class PerchanceAPI:
         if write_files:
             workspace.mkdir(parents=True, exist_ok=True)
             gen_dir = workspace / name
+            if gen_dir.is_symlink():
+                result["error"] = f"generator dir is a symlink, refusing pull: {gen_dir}"; return result
             gen_dir.mkdir(parents=True, exist_ok=True)
 
             model_path = gen_dir / "main.pjs"

@@ -37,6 +37,7 @@ class Workspace:
 
     def gen_dir(self, name: str) -> Path:
         d = self.path_for(name)
+        if d.is_symlink(): raise ValueError(f"generator dir is a symlink, refusing: {d}")
         d.mkdir(parents=True, exist_ok=True)
         return d
 

@@ -81,7 +81,7 @@ class LiveEditor:
 
         for js in probes:
             res = await self.session.evaluate(js, frame="page")
-            if res.get("ok") and res.get("result"):
+            if res.get("ok") and res.get("result") is not None:
                 text = str(res["result"])
                 return {
                     "ok": True,
@@ -422,7 +422,7 @@ class LiveEditor:
         restored = []
         for pane, want in captured.items():
             r = await self.read_live_pane(pane)
-            actual = (r.get("content") or "") if r.get("ok") else None
+            actual = (r.get("content") or "") if r.get("ok") and r.get("source")=="live" else None
             if actual is not None and actual.replace("\r\n", "\n").rstrip("\n") != want.replace("\r\n", "\n").rstrip("\n"):
                 w = await self.write_live_pane(pane, want)
                 if not w.get("ok"):
