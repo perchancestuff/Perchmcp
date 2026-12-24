@@ -245,6 +245,8 @@ A full TTS reader (Kokoro, Pocket, Piper, voice cloning, audiobooks) upgraded to
 Inspired by [Nightomaru/perchance-editor-mcp](https://github.com/Nightomaru/perchance-editor-mcp).  
 perch is the Python-native, DSL-aware, workspace-durable evolution of the idea.
 
+The TTS/audio tool example is derived from [free-voice-reader-tts](https://perchance.org/free-voice-reader-tts) by anon-atmoic ([GitHub](https://github.com/anon-atmoic), Reddit u/Anon_atomic), forked and upgraded as Perch Reader.
+
 Created and maintained by **Perchmcp** ([@perchancestuff](https://github.com/perchancestuff)).
 
 Mirrors and forks must keep the `LICENSE` + `NOTICE` files and credit the original project with a link to this repository.
