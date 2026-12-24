@@ -127,8 +127,8 @@ Undo that last push.
 | UI automation | 10 | Yes |
 | Perchance AI | 2 | Yes |
 | Plugins | 12 | Yes |
-| Account & meta | 13 | Mixed |
-| **Total** | **99** | |
+| Account & meta | 14 | Mixed |
+| **Total** | **100** | |
 
 Call `help_tools` for the guided tour.
 
@@ -138,7 +138,7 @@ Call `help_tools` for the guided tour.
 python server.py --read-only     # 27 read-only tools only
 python server.py --profile=core  # 34 tools
 python server.py --profile=live  # 83 tools
-# default = full (99)
+# default = full (100)
 ```
 
 Read-only mode never registers write or browser tools. The boundary is enforced at registration time.
