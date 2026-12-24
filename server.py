@@ -2496,25 +2496,31 @@ async def server_state_restore(path: Annotated[str, Field(description='Local bac
     data = b"".join(parts); E = len(data)
     rid = secrets.token_hex(16)
     async def post(op, line2, chunk):
-        gdata, gerr = await _account_call("/api/serverPluginStateGrant",
-            f"{{generatorName:{json.dumps(gen)}, purpose:'upload', length:{L}, sha256:{json.dumps(file_sha)}}}")
-        if gerr: return {"status": 0, "word": gerr, "headers": {}}
-        grant = gdata.get("grant") if isinstance(gdata, dict) else None
-        if not grant: return {"status": 0, "word": json.dumps(gdata)[:200], "headers": {}}
-        body_b64 = base64.b64encode(grant.encode() + b"\n" + line2.encode() + b"\n" + chunk).decode()
-        js = f"""async () => {{
-          const bin = atob({json.dumps(body_b64)});
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          const r = await fetch("https://server-plugin.perchance.org/state-restore?generator="
-            + encodeURIComponent({json.dumps(gen)}) + "&op={op}", {{
-            method: "POST", headers: {{"Content-Type": "text/plain"}},
-            body: bytes, cache: "no-store", credentials: "omit"}});
-          return {{status: r.status, headers: Object.fromEntries(r.headers),
-                   word: (await r.text()).trim().slice(0, 200)}};
-        }}"""
-        result = await SESSION.evaluate(js, frame="page")
-        return result.get("result") if isinstance(result, dict) else {"status": 0, "word": str(result), "headers": {}}
+        for attempt in range(10):
+            gdata, gerr = await _account_call("/api/serverPluginStateGrant",
+                f"{{generatorName:{json.dumps(gen)}, purpose:'upload', length:{L}, sha256:{json.dumps(file_sha)}}}")
+            if gerr: return {"status": 0, "word": gerr, "headers": {}}
+            grant = gdata.get("grant") if isinstance(gdata, dict) else None
+            if not grant: return {"status": 0, "word": json.dumps(gdata)[:200], "headers": {}}
+            body_b64 = base64.b64encode(grant.encode() + b"\n" + line2.encode() + b"\n" + chunk).decode()
+            js = f"""async () => {{
+              const bin = atob({json.dumps(body_b64)});
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              const r = await fetch("https://server-plugin.perchance.org/state-restore?generator="
+                + encodeURIComponent({json.dumps(gen)}) + "&op={op}", {{
+                method: "POST", headers: {{"Content-Type": "text/plain"}},
+                body: bytes, cache: "no-store", credentials: "omit"}});
+              return {{status: r.status, headers: Object.fromEntries(r.headers),
+                       word: (await r.text()).trim().slice(0, 200)}};
+            }}"""
+            result = await SESSION.evaluate(js, frame="page")
+            a = result.get("result") if isinstance(result, dict) else {"status": 0, "word": str(result), "headers": {}}
+            if not (a.get("status") == 503 and a.get("word") in ("busy", "unavailable")):
+                return a
+            ra = (a.get("headers") or {}).get("retry-after", "")
+            await asyncio.sleep(min(30, int(ra)) if ra.isdigit() else 5)
+        return a
     def held(a):
         h = (a.get("headers") or {}).get("x-psp-restore-received", "")
         return int(h) if h.isdigit() and int(h) <= E else None
@@ -2523,6 +2529,7 @@ async def server_state_restore(path: Annotated[str, Field(description='Local bac
         if a["word"] == "no-server-code":
             return _err("generator has no server-plugin code, nothing to restore into", generator=gen, restoreId=rid, backup=backup_info)
         return _err(f"probe failed HTTP {a['status']}: {a['word']}", generator=gen, restoreId=rid, backup=backup_info)
+    await asyncio.sleep(3)
     offset = held(a)
     if offset is None: return _err("probe response missing held count", generator=gen, restoreId=rid)
     while offset < E:
@@ -2531,7 +2538,7 @@ async def server_state_restore(path: Annotated[str, Field(description='Local bac
         if a["status"] == 409 and a["word"] == "offset":
             offset = held(a); continue
         if not (a["status"] == 200 and a["word"] == "stored"):
-            return _err(f"part at {offset} failed HTTP {a['status']}: {a['word']}", generator=gen, restoreId=rid, backup=backup_info)
+            return _err(f"part at {offset} failed HTTP {a['status']}: {a['word']}", generator=gen, restoreId=rid, backup=backup_info, headers=a.get("headers"))
         new_offset = held(a)
         if new_offset is None or new_offset <= offset:
             return _err("part response inconsistent", generator=gen, restoreId=rid)
