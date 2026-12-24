@@ -13,7 +13,7 @@ Run:
 
 from __future__ import annotations
 
-import asyncio, contextlib
+import asyncio, contextlib, os
 import base64
 import functools
 import hashlib
@@ -1382,6 +1382,8 @@ async def console_errors() -> str:
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def eval_js(js: Annotated[str, Field(description='JavaScript expression or statements to evaluate')], frame: Annotated[str, Field(description="Where to run: 'page' (editor) or 'preview' (generator iframe)")] = "page") -> str:
     """Evaluate JavaScript in the live page and return the result as JSON. frame=page (default) runs in the editor, frame=preview runs inside the generator iframe. Treat generator code as untrusted. Prefer click/type_text/press for UI actions; use eval_js for state inspection and actions with no UI equivalent."""
+    if os.environ.get("PERCH_ALLOW_EVAL","").strip().lower() not in ("1","true","yes","on"):
+        return _err("eval_js is opt-in: set PERCH_ALLOW_EVAL=1 in the MCP server env to enable arbitrary JS in the authenticated editor page")
     return json.dumps(SESSION._redact_obj(await SESSION.evaluate(js, frame=frame)), ensure_ascii=False, indent=2, default=str)
 
 
@@ -1731,8 +1733,6 @@ async def upload_perchance(path: Annotated[str | None, Field(description='File p
       return {{ok: !r.error, url: r.url ? String(r.url) : null, size: r.size ?? null,
                error: r.error || null, deletion_url: r.deletionUrl ? String(r.deletionUrl) : null}};
     }}"""
-    if os.environ.get("PERCH_ALLOW_EVAL","").strip().lower() not in ("1","true","yes","on"):
-        return _err("eval_js is opt-in: set PERCH_ALLOW_EVAL=1 in the MCP server env to enable arbitrary JS in the authenticated editor page")
     result = await SESSION.evaluate(js, frame="preview")
     if isinstance(result, dict) and isinstance(result.get("result"), dict):
         out = result["result"]
@@ -2067,6 +2067,7 @@ async def factory_ship(name: Annotated[str, Field(description='New generator nam
         stages["start"]=json.loads(await start(name)); await asyncio.sleep(5)
         if stages["start"].get("ok") is False: return _err("start failed", stages=stages)
         stages["pull"]=json.loads(await pull(name, force=True))
+        if stages["pull"].get("ok") is False: return _err("pull failed", stages=stages)
         if model: stages["write_model"]=json.loads(await write_local(name,"model",model))
         if output: stages["write_output"]=json.loads(await write_local(name,"output",output))
         if model or output:
@@ -2348,6 +2349,14 @@ def _collab_key_of(data):
             if data.get(k): return data[k]
     return None
 
+_COLLAB_ALIASES = ("key", "collabEditKey", "editKey", "collabKey")
+def _strip_collab(obj):
+    if isinstance(obj, dict):
+        return {k: _strip_collab(v) for k, v in obj.items() if k not in _COLLAB_ALIASES}
+    if isinstance(obj, list):
+        return [_strip_collab(v) for v in obj]
+    return obj
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def collab_key(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", validate_key: Annotated[str, Field(description='Optional collab key to validate instead of fetching yours')] = "", reveal: Annotated[bool, Field(description='Show the actual key/link (secret-bearing); default redacted')] = False) -> str:
     """Get the collab edit key/link for an owned generator, or validate a key with validate_key. The key is a bearer credential: anyone with the link can edit, treat it like a password and never write it to workspace files. Requires start first (validate_key is public). Not check_ownership (account owns it?); not set_generator_privacy (public/private)."""
@@ -2368,7 +2377,7 @@ async def collab_key(name: Annotated[str, Field(description='Generator name; emp
     key = _collab_key_of(data)
     return json.dumps({"ok": data.get("status") == "success", "generator": gen, "key": key if reveal else ("<redacted, pass reveal=true>" if key else None), "secret_bearing": bool(key), "revealed": bool(reveal and key),
                        "link": f"https://perchance.org/{gen}#edit:collab={key}" if key and gen and reveal else None,
-                       "response": {k: v for k, v in data.items() if k not in ("key", "collabEditKey")}},
+                       "response": _strip_collab(data)},
                       ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -2402,7 +2411,7 @@ async def collab_key_regenerate(reveal: Annotated[bool, Field(description='Show 
     gen = SESSION.generator_name
     return json.dumps({"ok": bool(key), "generator": gen, "key": key if reveal else ("<redacted, pass reveal=true>" if key else None), "secret_bearing": bool(key), "revealed": bool(reveal and key),
                        "link": f"https://perchance.org/{gen}#edit:collab={key}" if key and reveal else None,
-                       "response": {k: v for k, v in data.items() if k != "key"} if isinstance(data, dict) else data},
+                       "response": _strip_collab(data) if isinstance(data, dict) else data},
                       ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
