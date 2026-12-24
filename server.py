@@ -108,6 +108,7 @@ EDITOR = LiveEditor(SESSION, WORKSPACE)
 
 _PUSH_LOCKS: dict = {}
 _SESSION_LOCK = asyncio.Lock()
+_SESSION_EPOCH = [0]  # bumped on every start/stop; release prepare binds it
 def _push_lock(name: str):
     return _PUSH_LOCKS.setdefault(name, asyncio.Lock())
 
@@ -662,6 +663,7 @@ async def start(
     """
     if engine is not None and engine not in ("firefox", "chromium", "chrome", "webkit"):
         return _err(f"Unsupported engine '{engine}'")
+    _SESSION_EPOCH[0] += 1
     result = await SESSION.start(
         name,
         collab_key=collab_key,
@@ -684,6 +686,7 @@ async def status() -> str:
 @_serialize_session
 async def stop() -> str:
     """Close the live browser session and free its resources. Safe to call when nothing is running. Unsaved live edits that were never written to the workspace or saved server-side are lost, so call save_live first if they matter. Use start to reopen."""
+    _SESSION_EPOCH[0] += 1
     return json.dumps(await SESSION.stop(), ensure_ascii=False, indent=2)
 
 
@@ -946,7 +949,7 @@ async def push_src(name: Annotated[str, Field(description='Generator name, the <
             return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff_src/pull, or save_live force=true to accept the draft as-is. A src-only push does not clear a panes-dirty flag.", draft_dirty=True)
         return await _push_src_impl(name, dry_run, delete, save)
 
-async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=None) -> str:
+async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=None, delete_allowlist=None) -> str:
     """Sync local .perchance-workspace/<name>/src/ up to the generator.
 
     Diffs local files against the saved srcManifest (browser-free):
@@ -1001,6 +1004,9 @@ async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=No
                    note="Re-run with dry_run=false to apply"
                         + ("; deletes also need delete=true." if deletes else "."))
     apply_deletes = deletes if delete else []
+    if delete_allowlist is not None and sorted(apply_deletes)!=sorted(delete_allowlist):
+        return _err("delete plan differs from prepared allowlist; refusing",
+                    planned=sorted(apply_deletes), allowlist=sorted(delete_allowlist))
     skipped_deletes = [] if delete else deletes
     if not adds and not changed and not apply_deletes:
             return _ok(name=name, dry_run=False, applied=False, plan=plan,
@@ -1079,7 +1085,7 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
             return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff/pull, or save_live force=true to accept the draft as-is. A panes_only push does not clear a src-dirty flag.", draft_dirty=True)
         return await _push_all_impl(name, dry_run, delete, force, panes_only)
 
-async def _push_all_impl(name, dry_run=True, delete=False, force=False, panes_only=False, payload=None) -> str:
+async def _push_all_impl(name, dry_run=True, delete=False, force=False, panes_only=False, payload=None, delete_allowlist=None) -> str:
     """Sync panes + src/ from workspace to generator in one reviewed plan.
 
     Panes: local main.pjs/index.html vs remote (sha256 + unified diff).
@@ -1185,12 +1191,17 @@ async def _push_all_impl(name, dry_run=True, delete=False, force=False, panes_on
         return _err(f"Live session is not on '{name}' "
                     f"(running={SESSION.running}, generator={SESSION.generator_name}). "
                     f"Call start first.", plan=plan)
+    if delete_allowlist is not None:
+        _planned = sorted("src/"+d for d in (src_plan.get("deletes") or [])) if delete else []
+        if _planned != sorted(delete_allowlist):
+            return _err("delete plan differs from prepared allowlist; refusing",
+                        planned=_planned, allowlist=sorted(delete_allowlist), plan=plan)
     snap = WORKSPACE.snapshot_history(name, remote_panes["model"], remote_panes["output"], "pre-push_all")
         # Src first (draft init can revert unsaved pane edits), panes next,
     # then exactly one save for both.
     (gen_dir / "src").mkdir(parents=True, exist_ok=True)
     src_res = json.loads(await _push_src_impl(name, dry_run=False, delete=delete,
-                                        save=False, payload=payload)) if src_work else {
+                                        save=False, payload=payload, delete_allowlist=[d[4:] if d.startswith('src/') else d for d in delete_allowlist] if delete_allowlist is not None else None)) if src_work else {
         "ok": True, "applied": False}
     if not src_res.get("ok"):
         _mark_dirty(name, "src", "push_src failed inside push_all")
@@ -2323,12 +2334,13 @@ async def generator_release_prepare(name: Annotated[str, Field(description='Exis
         return _err("local workspace missing main.pjs/index.html; pull first")
     if SESSION.generator_name!=name:
         return _err(f"session not on {name}; start it first")
+    epoch=_SESSION_EPOCH[0]
     check=json.loads(await generator_check(name,run_tests=True,test_suite=test_suite,
                                            include_screenshot=visual,allow_local_changed=True))
     if check.get("ok") is not True: return _err("generator_check failed; release refused",check=check)
     async with _SESSION_LOCK, _push_lock(name):
-        if SESSION.generator_name!=name:
-            return _err("session switched during check; prepare again")
+        if SESSION.generator_name!=name or _SESSION_EPOCH[0]!=epoch:
+            return _err("session switched/restarted during check; prepare again")
         try: local=_local_hashes(name)
         except ValueError as e: return _err(str(e))
         if local!=pre_local:
@@ -2377,7 +2389,7 @@ async def generator_release_prepare(name: Annotated[str, Field(description='Exis
                 elif visual:
                     return _err(f"visual release but {label} screenshot evidence missing; prepare again")
             record={"release_id":release_id,"generator":name,"state":"prepared","visual":visual,
-                    "prepared_at":time.time(),"remote_version":version,
+                    "prepared_at":time.time(),"remote_version":version,"session_epoch":epoch,
                     "local_hashes":local,"remote_hashes":remote_hashes,
                     "delete_remote_only":bool(delete_remote_only and remote_only),
                     "deletion_set":remote_only if delete_remote_only else [],
@@ -2440,27 +2452,43 @@ async def generator_release_confirm(token: Annotated[str, Field(description='One
             rec.update({"state":state,**kw})
             try:
                 tmp=snap/"release.json.tmp"
-                tmp.write_text(json.dumps(
-                    {k:v for k,v in rec.items() if k!="expires_at"},indent=2,default=str))
-                tmp.replace(snap/"release.json"); return True
+                with open(tmp,"w") as fh:
+                    fh.write(json.dumps(
+                        {k:v for k,v in rec.items() if k!="expires_at"},indent=2,default=str))
+                    fh.flush(); os.fsync(fh.fileno())
+                tmp.replace(snap/"release.json")
+                try:
+                    dfd=os.open(snap,os.O_RDONLY); os.fsync(dfd); os.close(dfd)
+                except Exception: pass
+                return True
             except Exception:
                 return False
         if name in _DRAFT_DIRTY:
-            record("refused_dirty_draft",error=_dirty_msg(name))
-            return _err(f"draft dirty ({_dirty_msg(name)}); reconcile, then prepare again",release_id=rec["release_id"])
+            _p=record("refused_dirty_draft",error=_dirty_msg(name))
+            return _err(f"draft dirty ({_dirty_msg(name)}); reconcile, then prepare again",release_id=rec["release_id"],record_persisted=_p)
         if SESSION.generator_name!=name:
-            record("refused_no_session")
-            return _err(f"session not on {name}; start it, then prepare again",release_id=rec["release_id"])
-        push=json.loads(await _push_all_impl(name,False,rec["delete_remote_only"],False,False,payload=payload))
-        expected=rec["local_hashes"]; final=None; ferr=None
-        for _ in range(15):
-            _f,final,_v,ferr=await _remote_state(name)
-            if ferr is None and final==expected:
-                _f2,final2,_v2,ferr2=await _remote_state(name)  # stable double-read
-                if ferr2 is None and final2==expected and json.dumps(_v,sort_keys=True,default=str)==json.dumps(_v2,sort_keys=True,default=str):
-                    break
-                final,ferr=final2,ferr2
-            await asyncio.sleep(2)
+            _p=record("refused_no_session")
+            return _err(f"session not on {name}; start it, then prepare again",release_id=rec["release_id"],record_persisted=_p)
+        try:
+            push=json.loads(await _push_all_impl(name,False,rec["delete_remote_only"],False,False,
+                                                 payload=payload,delete_allowlist=rec["deletion_set"]))
+            expected=rec["local_hashes"]; final=None; ferr=None
+            for _ in range(15):
+                _f,final,_v,ferr=await _remote_state(name)
+                if ferr is None and final==expected:
+                    _f2,final2,_v2,ferr2=await _remote_state(name)  # stable double-read
+                    if ferr2 is None and final2==expected and json.dumps(_v,sort_keys=True,default=str)==json.dumps(_v2,sort_keys=True,default=str):
+                        break
+                    final,ferr=final2,ferr2
+                await asyncio.sleep(2)
+        except Exception as e:
+            _p=record("outcome_unknown",error=f"{type(e).__name__}: {e}"[:500],
+                      snapshot_available=True,rollback_available=False,rollback_performed=False,
+                      confirmed_at=time.time())
+            return _err("publish/verify raised; remote state unknown, inspect before retrying",
+                        release_status="outcome_unknown" if _p else "outcome_unknown_record_persist_failed",
+                        release_id=rec["release_id"],record_persisted=_p,
+                        snapshot_available=True,rollback_available=False)
         verified = ferr is None and final==expected
         state="verified" if (verified and push.get("ok") is True) else "verification_failed"
         persisted=record(state,push_ok=push.get("ok"),remote_matches=verified,
