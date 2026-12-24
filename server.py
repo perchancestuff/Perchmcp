@@ -69,7 +69,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2032,6 +2032,134 @@ async def check_ownership(name: Annotated[str, Field(description='Generator name
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
+async def _account_call(endpoint, fields_js):
+    """POST an account endpoint in-page with session credentials (token never leaves browser)."""
+    if not SESSION.running:
+        return None, _err("No live session. Call start first.")
+    js = f"""async () => {{
+        const user = window.app?.store?.data?.user || {{}};
+        if (!user.email || !user.sessionToken) return {{ok:false, error:'Not signed in in this browser session'}};
+        const r = await fetch({json.dumps(endpoint)}, {{method:'POST', headers:{{'Content-Type':'application/json'}},
+            body: JSON.stringify({{email:user.email, sessionToken:user.sessionToken, ...({fields_js})}})}});
+        return await r.json().catch(() => ({{status:'http-'+r.status}}));
+    }}"""
+    result = await SESSION.evaluate(js, frame="page")
+    data = result.get("result") if isinstance(result, dict) else None
+    if isinstance(data, list):
+        data = {"status": "success", "items": data}
+    if not isinstance(data, dict):
+        return None, _err("Unexpected account response", detail=str(result)[:300])
+    return data, None
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def list_my_generators(filter: Annotated[str, Field(description='Optional substring filter on generator name')] = "") -> str:
+    """List every generator owned by the account signed into the live session (name, views, isPrivate) plus the folder map. Requires start first. Use to find duplicates, audit the account, or resolve exact names. Not recent_generators (public feed); not workspace_status (local copies only)."""
+    data, err = await _account_call("/api/getGeneratorsByUser", "{}")
+    if err: return err
+    gens = data.get("generators") or []
+    if filter: gens = [g for g in gens if filter.lower() in (g.get("name") or "").lower()]
+    return json.dumps({"ok": data.get("status") == "success", "count": len(gens),
+        "generators": gens, "generatorFolderMap": data.get("generatorFolderMap")}, ensure_ascii=False, indent=2)
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def delete_generator(name: Annotated[str, Field(description='Generator name to delete permanently')], force: Annotated[bool, Field(description='Delete even if it has real content (default refuses non-blank generators)')] = False) -> str:
+    """Permanently delete an owned generator. Refuses generators with real content unless force=true; blank default-template generators delete directly. Verifies not-found after. Requires start first. Not delete_src_live (one src file); not undoable."""
+    if not force:
+        data, err = await _account_call("/api/getGeneratorPageData", f"{{generatorName:{json.dumps(name)}}}")
+        if err: return err
+        gen = data.get("generator") or {}
+        html_len = len(gen.get("outputTemplate") or "")
+        if html_len > 1000:
+            return _err(f"{name} has real content (outputTemplate {html_len} bytes); pass force=true to delete anyway", name=name)
+    data, err = await _account_call("/api/deleteGenerator", f"{{generatorName:{json.dumps(name)}}}")
+    if err: return err
+    after, _ = await _account_call("/api/getGeneratorPageData", f"{{generatorName:{json.dumps(name)}}}")
+    return json.dumps({"ok": data.get("status") == "success", "name": name,
+        "response": data, "after": (after or {}).get("status", "unknown")}, ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def rename_generator(new_name: Annotated[str, Field(description='New name for the generator open in the live session')]) -> str:
+    """Rename the generator open in the live session (start it first), then settle the rename server-side. Uses the open generator id + renameRevision, so it cannot rename a generator that is not open. Not fork_generator (copies); name must be free."""
+    if not SESSION.running: return _err("No live session. Call start first.")
+    js = f"""async () => {{
+        const user = window.app?.store?.data?.user || {{}};
+        const gen = window.app?.data?.generator || {{}};
+        if (!user.sessionToken) return {{status:'not-signed-in'}};
+        if (!gen.id) return {{status:'no-open-generator'}};
+        const operationId = crypto.randomUUID();
+        const editorClientId = localStorage.getItem('perchanceEditorClientId');
+        const post = (ep, body) => fetch(ep, {{method:'POST', headers:{{'Content-Type':'application/json'}},
+            body: JSON.stringify({{email:user.email, sessionToken:user.sessionToken, ...body}})}}).then(r => r.json()).catch(() => ({{status:'fetch-failed'}}));
+        const data = await post('/api/changeGeneratorName', {{currentName:gen.name, newName:{json.dumps(new_name)},
+            generatorId:gen.id, expectedRenameRevision:gen.renameRevision, operationId, editorClientId}});
+        let settle = null;
+        if (data.status === 'success') settle = await post('/api/settleGeneratorRename',
+            {{generatorId:gen.id, operationId, expectedRenameRevision:gen.renameRevision}});
+        return {{status:data.status, from:gen.name, to:{json.dumps(new_name)}, response:data, settle}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="page")
+    data = result.get("result") if isinstance(result, dict) else result
+    return json.dumps(data, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
+async def set_generator_privacy(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", is_private: Annotated[bool, Field(description='True = private, False = public')] = True) -> str:
+    """Set an owned generator public or private. Requires start first. Not audit_publish (checks only); verify with list_my_generators isPrivate."""
+    fields = f"{{generatorName:{json.dumps(name)} || window.generatorName, isPrivate:{str(is_private).lower()}}}"
+    data, err = await _account_call("/api/changeGeneratorPrivacy", fields)
+    if err: return err
+    return json.dumps({"ok": data.get("status") == "success", "response": data}, ensure_ascii=False, indent=2)
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def get_private_notes(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "") -> str:
+    """Read the account-private notes attached to an owned generator. Requires start first. Not read_local (workspace files)."""
+    data, err = await _account_call("/api/getPrivateNotes", f"{{generatorName:{json.dumps(name)} || window.generatorName}}")
+    if err: return err
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def set_private_notes(notes: Annotated[str, Field(description='Full replacement text for the private notes')], name: Annotated[str, Field(description='Generator name; empty = open generator')] = "") -> str:
+    """Replace the account-private notes on an owned generator. Read first with get_private_notes; this overwrites. Requires start first."""
+    data, err = await _account_call("/api/setPrivateNotes",
+        f"{{generatorName:{json.dumps(name)} || window.generatorName, privateNotes:{json.dumps(notes)}}}")
+    if err: return err
+    return json.dumps({"ok": data.get("status") == "success", "response": data}, ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def generator_folders(map_json: Annotated[str, Field(description='Empty = read current folder map; JSON object = replace it')] = "") -> str:
+    """Read or replace the account generator folder map (the grouping shown in your generators list). Empty map_json reads via getGeneratorsByUser; a JSON object saves the whole map, so read first and edit. Requires start first."""
+    if not map_json.strip():
+        data, err = await _account_call("/api/getGeneratorsByUser", "{}")
+        if err: return err
+        return json.dumps({"ok": data.get("status") == "success",
+            "generatorFolderMap": data.get("generatorFolderMap")}, ensure_ascii=False, indent=2)
+    try: json.loads(map_json)
+    except Exception as e: return _err(f"map_json is not valid JSON: {e}")
+    data, err = await _account_call("/api/saveUserGeneratorFolderMap", f"{{generatorFolderMap:{json.dumps(map_json)}}}")
+    if err: return err
+    return json.dumps({"ok": data.get("status") == "success", "response": data}, ensure_ascii=False, indent=2)
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def src_revisions(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "") -> str:
+    """List saved src/ revisions for an owned generator (times and sizes, not contents). Requires start first. Not history (local undo); not diff_src (local vs remote)."""
+    data, err = await _account_call("/api/getGeneratorSrcRevisions", f"{{generatorName:{json.dumps(name)} || window.generatorName}}")
+    if err: return err
+    revs = data.get("revisions") or []
+    return json.dumps({"ok": data.get("status") == "success", "count": len(revs),
+        "revisions": [{k: v for k, v in r.items() if k not in ("content", "srcManifest")} if isinstance(r, dict) else r for r in revs]},
+        ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def diff_patches(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "") -> str:
+    """Summarize server-side edit-history diff patches for an owned generator (count, time range, patch sizes). Requires start first. Not diff_local/diff_src (workspace comparisons)."""
+    data, err = await _account_call("/api/getGeneratorDiffPatches", f"{{generatorName:{json.dumps(name)} || window.generatorName}}")
+    if err: return err
+    patches = data.get("patches") or data.get("diffPatches") or data.get("items") or []
+    times = sorted(p.get("creationTime") for p in patches if isinstance(p, dict) and p.get("creationTime"))
+    return json.dumps({"ok": data.get("status") == "success", "count": len(patches),
+        "first": times[0] if times else None, "last": times[-1] if times else None,
+        "keys": sorted(patches[0].keys()) if patches and isinstance(patches[0], dict) else []},
+        ensure_ascii=False, indent=2, default=str)
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def stale_check(name: Annotated[str, Field(description='Generator name; empty = every generator in the workspace')] = "") -> str:
     """Check workspace copies against remote: per generator, whether local files changed since last pull, whether remote changed since last pull, or both (conflict risk before push_all). Browser-free, read-only. Use before pushing, or after editing in the browser. Not workspace_status (local only); not pull (overwrites local); not diff_local (line diff for one generator)."""
@@ -2314,7 +2442,7 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts dynamic_meta check_ownership stale_check import_graph"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts dynamic_meta stale_check import_graph"),
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),
@@ -2322,6 +2450,7 @@ TOOL_GROUPS = [
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
+    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches"),
 ]
 
 def _pretty_tools() -> None:
