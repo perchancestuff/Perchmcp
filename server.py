@@ -2161,49 +2161,102 @@ async def generator_test(name: Annotated[str, Field(description='Generator name;
     return json.dumps({"ok":passed==len(tests),"generator":name,"suite":suite,"passed":passed,"failed":len(results)-passed,"total":len(tests),"tests":results},ensure_ascii=False,indent=2)
 
 
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
-async def generator_check(name: Annotated[str, Field(description='Existing generator name; session must be on it for runtime stages')], run_tests: Annotated[bool, Field(description='Run generator_test suite')] = True, test_suite: Annotated[str, Field(description='Suite path under workspace <name>/')] = "tests/smoke.json", include_screenshot: Annotated[bool, Field(description='Capture desktop+mobile preview screenshots')] = True) -> str:
-    """Pre-publish verification pipeline for an existing generator. Remote read-only: never creates/writes/pushes/saves.
-    Stages: workspace, stale/divergence, DSL analysis, publish audit, refresh+tests, screenshots. Writes only local report/shots.
+async def generator_check(name: Annotated[str, Field(description='Existing generator name; session must be on it for runtime stages')], run_tests: Annotated[bool, Field(description='Run generator_test suite')] = True, test_suite: Annotated[str, Field(description='Suite path under workspace <name>/')] = "tests/smoke.json", include_screenshot: Annotated[bool, Field(description='Capture desktop+mobile preview screenshots; failure fails the check')] = True) -> str:
+    """Pre-publish readiness gate for an existing generator. Remote read-only: never creates/writes/pushes/saves.
+    ok:true means every required readiness condition passed, not merely that diagnostics ran.
+    Stages: workspace, stale/divergence, DSL analysis, publish audit, refresh+tests, screenshots.
+    Each stage carries strict passed derived from its findings. Writes only local report/shots.
     Not factory_ship (creates new), not generator_test alone (runtime only)."""
+    BAD_STALE={"both-changed","remote-changed","local-changed","diverged-no-baseline","remote-unreachable"}
+    def strings(o):
+        if isinstance(o,str): yield o
+        elif isinstance(o,dict):
+            for v in o.values(): yield from strings(v)
+        elif isinstance(o,list):
+            for v in o: yield from strings(v)
+    def audit_blocked(r):
+        if r.get("passed") is False or r.get("ready") is False: return True
+        for k in ("blocking","blockers","critical","errors"):
+            v=r.get(k)
+            if isinstance(v,(int,float)) and v>0: return True
+            if isinstance(v,list) and v: return True
+        for k in ("issues","findings","problems","warnings"):
+            v=r.get(k)
+            if isinstance(v,list):
+                for it in v:
+                    if isinstance(it,dict) and str(it.get("severity","")).lower() in ("critical","high","error","blocking","blocker"): return True
+        return False
     stages={}
-    async def stage(key, coro):
+    async def stage(key, coro, findings_ok=None):
         try:
-            r=json.loads(await coro); stages[key]=r
-            return r.get("ok",True) is not False
+            r=json.loads(await coro)
+            if not isinstance(r,dict): r={"ok":False,"error":"non-object result","raw":str(r)[:300]}
         except Exception as e:
-            stages[key]={"ok":False,"error":str(e)[:500]}; return False
+            r={"ok":False,"error":str(e)[:500]}
+        passed = r.get("ok") is True
+        if passed and findings_ok is not None:
+            try: passed = bool(findings_ok(r))
+            except Exception as e: r["findings_error"]=str(e)[:300]; passed=False
+        r["passed"]=passed; stages[key]=r
+        return passed
     oks=[]
     oks.append(await stage("workspace", workspace_status(name)))
-    oks.append(await stage("stale", stale_check(name)))
-    oks.append(await stage("analyze", analyze_lists(name)))
-    oks.append(await stage("audit", audit_publish(name)))
+    oks.append(await stage("stale", stale_check(name),
+        lambda r: not (BAD_STALE & set(strings(r)))))
+    oks.append(await stage("analyze", analyze_lists(name),
+        lambda r: not (isinstance(r.get("errors"),list) and r["errors"])))
+    oks.append(await stage("audit", audit_publish(name),
+        lambda r: not audit_blocked(r)))
     if run_tests:
         _d,_b,_e=_load_test_suite(name,test_suite)
-        if _e: stages["tests"]={"ok":False,"error":_e}; oks.append(False)
+        if _e:
+            stages["tests"]={"ok":False,"passed":False,"error":_e}; oks.append(False)
+        elif not SESSION.running or getattr(SESSION,"generator_name",None)!=name:
+            stages["tests"]={"ok":False,"passed":False,"error":f"session not on {name}"}; oks.append(False)
         else:
-            await stage("refresh", refresh("rebuild")); await asyncio.sleep(3)
-            oks.append(await stage("tests", generator_test(name,test_suite)))
-    if include_screenshot and SESSION.running and getattr(SESSION,"generator_name",None)==name:
-        shots={}; prev=SESSION._page.viewport_size if SESSION._page else None
-        try:
-            for label,(w,h) in (("desktop",(1280,800)),("mobile",(390,844))):
-                await SESSION.set_viewport(w,h); await asyncio.sleep(0.6)
-                out=WORKSPACE.gen_dir(name)/"check-shots"/f"{label}.png"
-                out.parent.mkdir(parents=True,exist_ok=True)
-                r=await SESSION.screenshot(path=str(out),what="preview")
-                shots[label]=str(out) if r.get("ok") else r
-        finally:
-            if prev: await SESSION.set_viewport(prev["width"],prev["height"])
-        stages["screenshots"]=shots
-    report={"ok":all(oks),"generator":name,"stages":stages}
+            refresh_ok=await stage("refresh", refresh("rebuild"))
+            ready=False
+            if refresh_ok:
+                for _ in range(30):
+                    fr=SESSION._preview_frame()
+                    if fr is not None and not fr.is_detached(): ready=True; break
+                    await asyncio.sleep(0.5)
+            stages["preview_ready"]={"ok":ready,"passed":ready}
+            if refresh_ok and ready:
+                oks.append(await stage("tests", generator_test(name,test_suite)))
+            else:
+                stages["tests"]={"ok":False,"passed":False,"error":"refresh failed or preview not ready"}; oks.append(False)
+    if include_screenshot:
+        if not SESSION.running or getattr(SESSION,"generator_name",None)!=name:
+            stages["screenshots"]={"ok":False,"passed":False,"error":f"session not on {name}; requested screenshots not captured"}
+            oks.append(False)
+        else:
+            shots={}; prev=SESSION._page.viewport_size if SESSION._page else None; shot_ok=True
+            try:
+                for label,(w,h) in (("desktop",(1280,800)),("mobile",(390,844))):
+                    await SESSION.set_viewport(w,h); await asyncio.sleep(0.6)
+                    out=WORKSPACE.gen_dir(name)/"check-shots"/f"{label}.png"
+                    out.parent.mkdir(parents=True,exist_ok=True)
+                    r=await SESSION.screenshot(path=str(out),what="preview")
+                    if isinstance(r,dict) and r.get("ok") is True: shots[label]=str(out)
+                    else: shots[label]=r; shot_ok=False
+            except Exception as e:
+                shots["error"]=str(e)[:500]; shot_ok=False
+            finally:
+                if prev: await SESSION.set_viewport(prev["width"],prev["height"])
+            shots["ok"]=shot_ok; shots["passed"]=shot_ok
+            stages["screenshots"]=shots; oks.append(shot_ok)
+    report={"ok":all(oks),"generator":name,"stages":stages,"report_saved":False}
     try:
         out=WORKSPACE.gen_dir(name)/"check-report.json"
-        out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(report,indent=2,default=str))
-        report["report_path"]=str(out)
-    except Exception: pass
+        out.parent.mkdir(parents=True,exist_ok=True)
+        report["report_path"]=str(out); report["report_saved"]=True
+        out.write_text(json.dumps(report,indent=2,default=str))
+    except Exception as e:
+        report["report_error"]=str(e)[:500]; report["ok"]=False
     return json.dumps(report,ensure_ascii=False,indent=2,default=str)
-
 
 @mcp.tool()
 async def factory_ship(name: Annotated[str, Field(description='New generator name to create and ship')],

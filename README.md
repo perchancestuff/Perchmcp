@@ -199,7 +199,7 @@ Both folders are gitignored. Never commit `.perchance-browser/`.
 - **Factory pipeline**: `factory_ship` creates, writes, pushes verified, audits, and screenshots a new generator in one call.
 - **Screenshots browser-free**: `generator_screenshot` downloads a generator's public og:image JPEG with sha256.
 - **Regression tests**: `generator_test` runs deterministic JSON suites (`tests/smoke.json` in the workspace) against the preview frame: click/fill/select/press/wait_for plus visible/text/count/attribute/url/console assertions, failure screenshots, no arbitrary JS and no eval opt-in. `factory_ship(run_tests=True)` gates the ship report on it.
-- **Pre-publish check**: `generator_check` runs workspace, stale/divergence, DSL analysis, publish audit, preview refresh + tests, and desktop/mobile screenshots in one remote-read-only pipeline with a local report.
+- **Pre-publish check**: `generator_check` runs workspace, stale/divergence, DSL analysis, publish audit, preview refresh + tests, and desktop/mobile screenshots in one remote-read-only pipeline with a local report. `ok:true` means every readiness condition passed: stale/divergence statuses and audit blockers fail the gate, refresh must succeed with a ready preview before tests, requested screenshots gate the result.
 - **Live-ops in one call**: `ops_report` ranks every generator you own by views, with top stats, workspace staleness, and community posts.
 - **Panes**: `main.pjs` (lists DSL) + `index.html`
 - **Editor verification**: Writes are read back and must match exactly. Silent corruption is not possible.
