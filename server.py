@@ -69,7 +69,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship generator_test".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship generator_test generator_check".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2054,6 +2054,36 @@ async def ops_report(top: Annotated[int, Field(description='How many top generat
     except Exception as e:
         return _err(str(e))
 
+def _load_test_suite(name, suite):
+    """Shared suite validation: containment, JSON, schema, types, limits. Returns (data, base, error)."""
+    base=WORKSPACE.gen_dir(name).resolve()
+    f=(base/suite).resolve()
+    if base not in f.parents: return None,base,"suite path escapes workspace"
+    if not f.exists(): return None,base,f"suite not found: {suite}"
+    try: data=json.loads(f.read_text())
+    except Exception as e: return None,base,f"suite JSON invalid: {e}"
+    if not isinstance(data,dict) or data.get("schema_version")!=1: return None,base,"unsupported schema_version, need 1"
+    defaults=data.get("defaults") or {}
+    if not isinstance(defaults,dict): return None,base,"defaults must be object"
+    tmo=defaults.get("timeout_ms",5000)
+    if not isinstance(tmo,int) or isinstance(tmo,bool) or not (100<=tmo<=10000): return None,base,"timeout_ms must be int 100..10000"
+    tests=data.get("tests")
+    if not isinstance(tests,list) or not tests or len(tests)>25: return None,base,"tests must be list of 1..25"
+    ACTIONS={"click","fill","select","press","wait_for"}
+    ASSERTS={"visible","hidden","text_contains","text_equals","count","attribute_equals","url_contains","no_console_errors"}
+    for t in tests:
+        if not isinstance(t,dict): return None,base,f"test must be object: {t!r:.80}"
+        steps=t.get("steps") or []; asserts=t.get("assert") or []
+        if not isinstance(steps,list) or not isinstance(asserts,list): return None,base,"steps/assert must be lists"
+        if len(steps)>50 or len(asserts)>100: return None,base,f"test {t.get('name')} exceeds limits"
+        for st in steps:
+            if not isinstance(st,dict) or st.get("action") not in ACTIONS or not isinstance(st.get("selector"),str): return None,base,f"bad step {st!r:.80}"
+        for a in asserts:
+            if not isinstance(a,dict) or a.get("type") not in ASSERTS: return None,base,f"bad assertion {a!r:.80}"
+            if a["type"] not in ("url_contains","no_console_errors") and not isinstance(a.get("selector"),str): return None,base,f"assertion needs selector {a!r:.80}"
+    return data,base,None
+
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def generator_test(name: Annotated[str, Field(description='Generator name; must match the running session')], suite: Annotated[str, Field(description='Suite path under workspace <name>/, e.g. tests/smoke.json')] = "tests/smoke.json", viewport: Annotated[str, Field(description='Optional WxH override, e.g. 390x844')] = "", screenshot_on_failure: Annotated[bool, Field(description='Capture preview screenshot per failed test')] = True) -> str:
     """Run deterministic JSON regression tests against the live preview frame. Requires start(name).
@@ -2061,25 +2091,11 @@ async def generator_test(name: Annotated[str, Field(description='Generator name;
     tests[{name, steps[], assert[]}]. Actions: click/fill/select/press/wait_for (preview only).
     Assertions: [STRIPPED 94 bytes].
     No arbitrary JS; works with PERCH_ALLOW_EVAL unset. Not eval_js, not shot."""
-    base=WORKSPACE.gen_dir(name).resolve()
-    f=(base/suite).resolve()
-    if base not in f.parents and f!=base: return _err("suite path escapes workspace")
-    if not f.exists(): return _err(f"suite not found: {suite}")
-    try: data=json.loads(f.read_text())
-    except Exception as e: return _err(f"suite JSON invalid: {e}")
-    if not isinstance(data,dict) or data.get("schema_version")!=1: return _err("unsupported schema_version, need 1")
-    tests=data.get("tests")
-    if not isinstance(tests,list) or not tests or len(tests)>25: return _err("tests must be 1..25")
-    ACTIONS={"click","fill","select","press","wait_for"}
-    ASSERTS={"visible","hidden","text_contains","text_equals","count","attribute_equals","url_contains","no_console_errors"}
-    for t in tests:
-        if len(t.get("steps") or [])>50 or len(t.get("assert") or [])>100: return _err(f"test {t.get('name')} exceeds step/assert limits")
-        for st in t.get("steps") or []:
-            if st.get("action") not in ACTIONS or not st.get("selector"): return _err(f"bad step {st}")
-        for a in t.get("assert") or []:
-            if a.get("type") not in ASSERTS: return _err(f"bad assertion {a}")
+    data,base,err=_load_test_suite(name,suite)
+    if err: return _err(err)
+    tests=data["tests"]
     if not SESSION.running: return _err("no active session; call start first")
-    if getattr(SESSION,"generator_name",None) not in (None,name): return _err(f"session is on {SESSION.generator_name}, not {name}")
+    if getattr(SESSION,"generator_name",None)!=name: return _err(f"session is on {SESSION.generator_name}, not {name}")
     if SESSION._preview_frame() is None: return _err("no preview frame; refusing editor-page fallback")
     defaults=data.get("defaults") or {}
     timeout=min(int(defaults.get("timeout_ms",5000)),10000)
@@ -2100,6 +2116,7 @@ async def generator_test(name: Annotated[str, Field(description='Generator name;
             failure=None
             try:
                 for st in t.get("steps") or []:
+                    if time.time()-t_start>60: raise RuntimeError('suite deadline 60s exceeded')
                     act,sel=st["action"],st["selector"]
                     if act=="click": r=await SESSION.preview_click(sel,timeout)
                     elif act=="fill": r=await SESSION.preview_fill(sel,st.get("value",""),timeout)
@@ -2144,6 +2161,50 @@ async def generator_test(name: Annotated[str, Field(description='Generator name;
     return json.dumps({"ok":passed==len(tests),"generator":name,"suite":suite,"passed":passed,"failed":len(results)-passed,"total":len(tests),"tests":results},ensure_ascii=False,indent=2)
 
 
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def generator_check(name: Annotated[str, Field(description='Existing generator name; session must be on it for runtime stages')], run_tests: Annotated[bool, Field(description='Run generator_test suite')] = True, test_suite: Annotated[str, Field(description='Suite path under workspace <name>/')] = "tests/smoke.json", include_screenshot: Annotated[bool, Field(description='Capture desktop+mobile preview screenshots')] = True) -> str:
+    """Pre-publish verification pipeline for an existing generator. Remote read-only: never creates/writes/pushes/saves.
+    Stages: workspace, stale/divergence, DSL analysis, publish audit, refresh+tests, screenshots. Writes only local report/shots.
+    Not factory_ship (creates new), not generator_test alone (runtime only)."""
+    stages={}
+    async def stage(key, coro):
+        try:
+            r=json.loads(await coro); stages[key]=r
+            return r.get("ok",True) is not False
+        except Exception as e:
+            stages[key]={"ok":False,"error":str(e)[:500]}; return False
+    oks=[]
+    oks.append(await stage("workspace", workspace_status(name)))
+    oks.append(await stage("stale", stale_check(name)))
+    oks.append(await stage("analyze", analyze_lists(name)))
+    oks.append(await stage("audit", audit_publish(name)))
+    if run_tests:
+        _d,_b,_e=_load_test_suite(name,test_suite)
+        if _e: stages["tests"]={"ok":False,"error":_e}; oks.append(False)
+        else:
+            await stage("refresh", refresh("rebuild")); await asyncio.sleep(3)
+            oks.append(await stage("tests", generator_test(name,test_suite)))
+    if include_screenshot and SESSION.running and getattr(SESSION,"generator_name",None)==name:
+        shots={}; prev=SESSION._page.viewport_size if SESSION._page else None
+        try:
+            for label,(w,h) in (("desktop",(1280,800)),("mobile",(390,844))):
+                await SESSION.set_viewport(w,h); await asyncio.sleep(0.6)
+                out=WORKSPACE.gen_dir(name)/"check-shots"/f"{label}.png"
+                out.parent.mkdir(parents=True,exist_ok=True)
+                r=await SESSION.screenshot(path=str(out),what="preview")
+                shots[label]=str(out) if r.get("ok") else r
+        finally:
+            if prev: await SESSION.set_viewport(prev["width"],prev["height"])
+        stages["screenshots"]=shots
+    report={"ok":all(oks),"generator":name,"stages":stages}
+    try:
+        out=WORKSPACE.gen_dir(name)/"check-report.json"
+        out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(report,indent=2,default=str))
+        report["report_path"]=str(out)
+    except Exception: pass
+    return json.dumps(report,ensure_ascii=False,indent=2,default=str)
+
+
 @mcp.tool()
 async def factory_ship(name: Annotated[str, Field(description='New generator name to create and ship')],
                        model: Annotated[str, Field(description='Full main.pjs DSL content; empty keeps template/blank model')] = "",
@@ -2152,7 +2213,9 @@ async def factory_ship(name: Annotated[str, Field(description='New generator nam
     """Factory pipeline: create a generator, write model/output panes, push verified, save, audit, screenshot, all in one call. Requires start first (signed-in session). Returns a ship report with each stage result. Creates a NEW generator; for editing an existing one use write_local + push_all. Not create_generator alone (no content, no verify); not duplicate_generator (copies saved state)."""
     stages={}
     try:
-        if run_tests and not (WORKSPACE.gen_dir(name)/test_suite).exists(): return _err(f"test suite missing before create: {test_suite}", stages=stages)
+        if run_tests:
+            _d,_b,_e=_load_test_suite(name,test_suite)
+            if _e: return _err(f"test suite invalid before create: {_e}", stages=stages)
         stages["create"]=json.loads(await create_generator(name, template))
         if not stages["create"].get("ok"): return _err("create failed, aborting before any write", stages=stages)
         stages["start"]=json.loads(await start(name)); await asyncio.sleep(5)
@@ -3029,7 +3092,7 @@ TOOL_GROUPS = [
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
     ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo"),
-    ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch generator_test"),
+    ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch generator_test generator_check"),
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),

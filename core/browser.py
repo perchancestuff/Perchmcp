@@ -476,7 +476,8 @@ class BrowserSession:
         try:
             if what == "preview":
                 # Try to screenshot the main generator iframe
-                frame_el = await self._page.query_selector("iframe")
+                fr = self._preview_frame()
+                frame_el = await fr.frame_element() if fr else await self._page.query_selector("iframe")
                 if frame_el:
                     await frame_el.screenshot(path=str(path))
                 else:
