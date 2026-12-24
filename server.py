@@ -67,9 +67,9 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live adds the session/UI/sync tools, full (default) is everything.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version".split())
+_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2384,6 +2384,81 @@ async def generator_version(name: Annotated[str, Field(description='Generator na
     except Exception: data = {"raw": blob[:200].decode("utf-8", "replace")}
     return json.dumps({"ok": status == 200, "name": name, "exists": status == 200,
                        "version": data}, ensure_ascii=False, indent=2, default=str)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def autocomplete(prefix: Annotated[str, Field(description='Code/text before the cursor')], suffix: Annotated[str, Field(description='Code/text after the cursor')] = "", content_type: Annotated[str, Field(description='Editor content type, e.g. modelText or outputTemplate')] = "modelText") -> str:
+    """Editor copilot completion via editor-copilot.perchance.org/api/autocomplete: given prefix/suffix around a cursor, returns the predicted insertion text. Requires start first (runs in page). Read-only. Not ai_text (generator AI plugin); not eval_js (runs code)."""
+    if not SESSION.running: return _err("No live session. Call start first.")
+    js = f"""async () => {{
+      const r = await fetch("https://editor-copilot.perchance.org/api/autocomplete", {{
+        method: "POST", headers: {{"Content-Type": "application/json"}},
+        body: JSON.stringify({{prefix: {json.dumps(prefix)}, suffix: {json.dumps(suffix)},
+          contentType: {json.dumps(content_type)}, generatorName: window.generatorName}})}});
+      return {{status: r.status, text: await r.text()}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="page")
+    data = result.get("result") if isinstance(result, dict) else result
+    if not isinstance(data, dict): return _err("autocomplete failed", response=str(data)[:300])
+    return json.dumps({"ok": data.get("status") == 200, "completion": data.get("text", ""),
+                       "http_status": data.get("status")}, ensure_ascii=False, indent=2)
+
+@mcp.tool()
+async def server_state_backup(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", path: Annotated[str, Field(description='Local file to write; empty = <name>-server-state.bin in cwd')] = "") -> str:
+    """Back up a generator's production server-plugin state: mints a download grant via /api/serverPluginStateGrant, fetches PSPSTATE1 extents from server-plugin.perchance.org/state, decodes, verifies sha256, writes state trimmed to last non-zero byte. Requires start first. Returns noState if nothing stored yet. Not download_generator (source zip); not pull (workspace source). Restore is not implemented (chunked journaled protocol)."""
+    import hashlib, struct
+    gen = name or SESSION.generator_name
+    if not gen: return _err("No generator. Call start first or pass name.")
+    data, err = await _account_call("/api/serverPluginStateGrant",
+        f"{{generatorName:{json.dumps(gen)}, purpose:'download'}}")
+    if err: return err
+    grant = data.get("grant") if isinstance(data, dict) else None
+    if not grant:
+        return json.dumps({"ok": False, "generator": gen, "response": data},
+                          ensure_ascii=False, indent=2, default=str)
+    js = f"""async () => {{
+      const r = await fetch("https://server-plugin.perchance.org/state?generator=" + encodeURIComponent({json.dumps(gen)}), {{
+        method: "POST", headers: {{"Content-Type": "text/plain"}},
+        body: {json.dumps(grant)}, cache: "no-store", credentials: "omit"}});
+      const buf = new Uint8Array(await r.arrayBuffer());
+      let bin = ""; const n = 32768;
+      for (let o = 0; o < buf.length; o += n) bin += String.fromCharCode(...buf.subarray(o, o+n));
+      return {{status: r.status, headers: Object.fromEntries(r.headers), b64: btoa(bin)}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="page")
+    fetched = result.get("result") if isinstance(result, dict) else result
+    if not isinstance(fetched, dict):
+        return _err("state fetch failed in page", generator=gen)
+    import base64
+    status = fetched.get("status"); headers = fetched.get("headers") or {}
+    body = base64.b64decode(fetched.get("b64") or "")
+    word = body[:100].decode("utf-8", "replace").strip()
+    if status == 404 and "no-state" in word:
+        return json.dumps({"ok": True, "generator": gen, "noState": True,
+                           "note": "no production server data stored yet"}, indent=2)
+    if status != 200:
+        return _err(f"state fetch HTTP {status}: {word}", generator=gen)
+    h = {k.lower(): v for k, v in headers.items()}
+    total = int(h.get("x-psp-state-length") or 0)
+    sha = (h.get("x-psp-state-sha256") or "").lower()
+    magic = b"PSPSTATE1\n"
+    if not body.startswith(magic) or total <= 0:
+        return _err("malformed state body", generator=gen, bytes=len(body))
+    state = bytearray(total); pos = len(magic); stored = 0
+    while pos < len(body):
+        off, ln = struct.unpack_from("<QI", body, pos); pos += 12
+        if off + ln > total or pos + ln > len(body):
+            return _err("bad extent in state body", generator=gen)
+        state[off:off+ln] = body[pos:pos+ln]; pos += ln; stored += ln
+    digest = hashlib.sha256(bytes(state)).hexdigest()
+    trimmed = bytes(state).rstrip(b"\x00")
+    out_path = path or f"{gen}-server-state.bin"
+    Path(out_path).write_bytes(trimmed)
+    return json.dumps({"ok": digest == sha, "generator": gen, "path": out_path,
+                       "stateBytes": total, "storedBytes": stored, "fileBytes": len(trimmed),
+                       "sha256": sha, "sha256_verified": digest == sha,
+                       "takenAt": h.get("x-psp-state-taken-at"),
+                       "mode": h.get("x-psp-state-mode")}, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def stale_check(name: Annotated[str, Field(description='Generator name; empty = every generator in the workspace')] = "") -> str:
