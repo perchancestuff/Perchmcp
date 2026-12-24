@@ -137,7 +137,7 @@ Call `help_tools` for the guided tour.
 ```bash
 python server.py --read-only     # 27 read-only tools only
 python server.py --profile=core  # 34 tools
-python server.py --profile=live  # 100 tools
+python server.py --profile=live  # 83 tools
 # default = full (99)
 ```
 
@@ -193,6 +193,7 @@ Both folders are gitignored. Never commit `.perchance-browser/`.
 ## Live mode notes
 
 - **Engine**: Firefox by default (best Cloudflare behavior). Automatic recovery + engine failover.
+- **Live-ops in one call**: `ops_report` ranks every generator you own by views, with top stats, workspace staleness, and community posts.
 - **Panes**: `main.pjs` (lists DSL) + `index.html`
 - **Editor verification**: Writes are read back and must match exactly. Silent corruption is not possible.
 - **Collab keys**: Pass only to `start`. Treat them like passwords.
