@@ -17,7 +17,7 @@ Edit it on disk with structure-aware tools.
 Push it live. Save it for real. Generate images and text with Perchance’s own AI.  
 Then undo everything if you change your mind.
 
-**100 tools. Python. stdio.**  
+**101 tools. Python. stdio.**  
 Files on disk are the source of truth — not chat history.
 
 Built for long agent sessions that don’t lose context.
@@ -128,7 +128,7 @@ Undo that last push.
 | Perchance AI | 2 | Yes |
 | Plugins | 12 | Yes |
 | Account & meta | 14 | Mixed |
-| **Total** | **100** | |
+| **Total** | **101** | |
 
 Call `help_tools` for the guided tour.
 
@@ -137,8 +137,8 @@ Call `help_tools` for the guided tour.
 ```bash
 python server.py --read-only     # 27 read-only tools only
 python server.py --profile=core  # 34 tools
-python server.py --profile=live  # 83 tools
-# default = full (100)
+python server.py --profile=live  # 84 tools
+# default = full (101)
 ```
 
 Read-only mode never registers write or browser tools. The boundary is enforced at registration time.
@@ -193,6 +193,7 @@ Both folders are gitignored. Never commit `.perchance-browser/`.
 ## Live mode notes
 
 - **Engine**: Firefox by default (best Cloudflare behavior). Automatic recovery + engine failover.
+- **Factory pipeline**: `factory_ship` creates, writes, pushes verified, audits, and screenshots a new generator in one call.
 - **Live-ops in one call**: `ops_report` ranks every generator you own by views, with top stats, workspace staleness, and community posts.
 - **Panes**: `main.pjs` (lists DSL) + `index.html`
 - **Editor verification**: Writes are read back and must match exactly. Silent corruption is not possible.

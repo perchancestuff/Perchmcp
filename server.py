@@ -69,7 +69,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2045,6 +2045,30 @@ async def ops_report(top: Annotated[int, Field(description='How many top generat
     except Exception as e:
         return _err(str(e))
 
+@mcp.tool()
+async def factory_ship(name: Annotated[str, Field(description='New generator name to create and ship')],
+                       model: Annotated[str, Field(description='Full main.pjs DSL content; empty keeps template/blank model')] = "",
+                       output: Annotated[str, Field(description='Full index.html content; empty keeps template/blank output')] = "",
+                       template: Annotated[str, Field(description='Optional template generator to start from; empty = blank')] = "") -> str:
+    """Factory pipeline: create a generator, write model/output panes, push verified, save, audit, screenshot, all in one call. Requires start first (signed-in session). Returns a ship report with each stage result. Creates a NEW generator; for editing an existing one use write_local + push_all. Not create_generator alone (no content, no verify); not duplicate_generator (copies saved state)."""
+    stages={}
+    try:
+        stages["create"]=json.loads(await create_generator(name, template))
+        if stages["create"].get("error"): return _err("create failed", stages=stages)
+        stages["start"]=json.loads(await start(name)); await asyncio.sleep(5)
+        if model: stages["write_model"]=json.loads(await write_local(name,"model",model))
+        if output: stages["write_output"]=json.loads(await write_local(name,"output",output))
+        if model or output:
+            stages["push_dry"]=json.loads(await push_all(name, dry_run=True))
+            stages["push"]=json.loads(await push_all(name, dry_run=False, force=True))
+            if stages["push"].get("error"): return _err("push failed", stages=stages)
+        stages["console"]=json.loads(await console_errors())
+        stages["audit"]=json.loads(await audit_publish(name))
+        stages["screenshot"]=json.loads(await generator_screenshot(name))
+        return _ok(name=name, url=f"https://perchance.org/{name}", stages=stages)
+    except Exception as e:
+        return _err(str(e), stages=stages)
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def dynamic_meta(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], params_json: Annotated[str, Field(description='Optional JSON object of URL params the generator reads, e.g. {"char":"luna"}')] = "") -> str:
     """Rendered dynamic $meta for a generator: the title/description/image/robots a shared link with those URL params would show. Browser-free. Use to verify share previews for generators that set dynamic meta from URL params. Not generator_stats (static $meta + views); not audit_publish (local pre-publish checks)."""
@@ -2890,7 +2914,7 @@ TOOL_GROUPS = [
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
-    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete autocomplete server_state_backup server_state_restore ops_report"),
+    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete autocomplete server_state_backup server_state_restore ops_report factory_ship"),
 ]
 
 def _pretty_tools() -> None:
