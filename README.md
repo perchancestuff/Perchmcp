@@ -36,7 +36,7 @@ Agents can now:
 - Make precise, reversible changes
 - Preview and test in a live browser
 - Save with cryptographic verification
-- Roll back any mistake in one call
+- Undo pane pushes in one call (src/ not covered)
 
 This is the missing loop between “I have an idea” and “it’s live and correct.”
 
@@ -58,7 +58,7 @@ flowchart LR
 | **Read any generator** | Lists, HTML, and `src/` files — no browser required |
 | **Understand the DSL** | Outline, analyze, grep, surface weights, empty lists, cross-refs |
 | **Edit safely** | Semantic list edits or exact patches with full diffs |
-| **Undo anything** | Automatic remote snapshots before every push. One-call restore. |
+| **Undo panes** | Automatic remote snapshots before every push_all. Restores main.pjs + index.html, not src/. |
 | **Sync everything** | `push_all` plans the whole change, dry-runs first, verifies by hash |
 | **Drive the live editor** | Full Playwright control: screenshots, clicks, eval, console errors |
 | **Own your account** | Create, duplicate, rename, privacy, folders, notes, revisions, HTML export |

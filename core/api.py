@@ -376,7 +376,7 @@ class PerchanceAPI:
                                   "size_verified": True, "skipped": True,
                                   "local": str(dest0)}, None
             async with sem:
-                reserve = min(50_000_000, 200_000_000 - budget[0])
+                reserve = min(50_000_000, int(expected0) if expected0 else 50_000_000, 200_000_000 - budget[0])
                 if reserve <= 0:
                     return path, None, "aggregate 200MB src download cap reached"
                 budget[0] += reserve

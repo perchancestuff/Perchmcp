@@ -59,4 +59,4 @@ async def main():
             await call(s, "stop")
     print("\nTEST DONE")
 
-asyncio.run(main())
+if __name__=="__main__": asyncio.run(main())

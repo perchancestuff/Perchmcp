@@ -1550,6 +1550,8 @@ async def batch(steps_json: Annotated[str, Field(description='JSON array of UI a
     except json.JSONDecodeError as e:
         return _err(f"Invalid JSON: {e}")
     errors = _validate_batch(steps)
+    if any(isinstance(st,dict) and st.get("action")=="eval" for st in steps) and os.environ.get("PERCH_ALLOW_EVAL","").strip().lower() not in ("1","true","yes","on"):
+        return _err("batch eval is opt-in: set PERCH_ALLOW_EVAL=1 in the MCP server env")
     if errors:
         return _err("batch validation failed, nothing ran: " + "; ".join(errors))
 
@@ -2204,6 +2206,7 @@ async def generator_check(name: Annotated[str, Field(description='Existing gener
         elif isinstance(o,list):
             for v in o: yield from strings(v)
     def audit_blocked(r):
+        if any(isinstance(c,dict) and c.get("status")=="fail" and c.get("id") in ("no_secrets","gate_if_adult") for c in (r.get("checks") or [])): return True  # meta/todo/log fails reported, not blocking
         if r.get("passed") is False or r.get("ready") is False: return True
         for k in ("blocking","blockers","critical","errors"):
             v=r.get(k)
@@ -2469,6 +2472,9 @@ async def generator_release_confirm(token: Annotated[str, Field(description='One
         if name in _DRAFT_DIRTY:
             _p=record("refused_dirty_draft",error=_dirty_msg(name))
             return _err(f"draft dirty ({_dirty_msg(name)}); reconcile, then prepare again",release_id=rec["release_id"],record_persisted=_p)
+        if rec.get("session_epoch") is not None and _SESSION_EPOCH[0]!=rec["session_epoch"]:
+            _p=record("refused_epoch_changed")
+            return _err("session/page changed since prepare; prepare again",release_id=rec["release_id"],record_persisted=_p)
         if SESSION.generator_name!=name:
             _p=record("refused_no_session")
             return _err(f"session not on {name}; start it, then prepare again",release_id=rec["release_id"],record_persisted=_p)
@@ -2527,12 +2533,12 @@ async def generator_release_status(name: Annotated[str, Field(description='Gener
     return json.dumps({"ok":True,"releases":out,"pending":pending},ensure_ascii=False,indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def factory_ship(name: Annotated[str, Field(description='New generator name to create and ship')],
                        model: Annotated[str, Field(description='Full main.pjs DSL content; empty keeps template/blank model')] = "",
                        output: Annotated[str, Field(description='Full index.html content; empty keeps template/blank output')] = "",
-                       template: Annotated[str, Field(description='Optional template generator to start from; empty = blank')] = "", run_tests: Annotated[bool, Field(description='Run generator_test suite after push; failure reports shipped=true, tests_passed=false')] = False, test_suite: Annotated[str, Field(description='Suite path under workspace <name>/')] = "tests/smoke.json") -> str:
-    """Factory pipeline: create a generator, write model/output panes, push verified, save, audit, screenshot, all in one call. Requires start first (signed-in session). Returns a ship report with each stage result. Creates a NEW generator; for editing an existing one use write_local + push_all. Not create_generator alone (no content, no verify); not duplicate_generator (copies saved state)."""
+                       template: Annotated[str, Field(description='Optional template generator to start from; empty = blank')] = "", run_tests: Annotated[bool, Field(description='Deprecated: tests run inside generator_release_prepare; factory_ship no longer publishes')] = False, test_suite: Annotated[str, Field(description='Suite path under workspace <name>/')] = "tests/smoke.json") -> str:
+    """Factory staging: create a generator and write model/output panes locally, audit, then STOP. Publishes nothing; publish only via generator_release_prepare + generator_release_confirm with its token. Requires start first (signed-in session). Returns a ship report with each stage result. Creates a NEW generator; for editing an existing one use write_local + push_all. Not create_generator alone (no content, no verify); not duplicate_generator (copies saved state)."""
     stages={}
     try:
         if run_tests:
@@ -2546,17 +2552,13 @@ async def factory_ship(name: Annotated[str, Field(description='New generator nam
         if stages["pull"].get("ok") is False: return _err("pull failed", stages=stages)
         if model: stages["write_model"]=json.loads(await write_local(name,"model",model))
         if output: stages["write_output"]=json.loads(await write_local(name,"output",output))
-        if model or output:
-            stages["push_dry"]=json.loads(await push_all(name, dry_run=True))
-            stages["push"]=json.loads(await push_all(name, dry_run=False))
-            if not stages["push"].get("ok"): return _err("push failed", stages=stages)
-        stages["console"]=json.loads(await console_errors())
+        for _k in ("write_model","write_output"):
+            if _k in stages and stages[_k].get("ok") is False: return _err(f"{_k} failed; nothing published", stages=stages)
         stages["audit"]=json.loads(await audit_publish(name))
-        stages["screenshot"]=json.loads(await generator_screenshot(name))
-        if run_tests:
-            stages["tests"]=json.loads(await generator_test(name, test_suite))
-            if not stages["tests"].get("ok"): return _err("shipped but tests failed; not rolled back", name=name, shipped=True, tests_passed=False, stages=stages)
-        return _ok(name=name, url=f"https://perchance.org/{name}", stages=stages)
+        _fails=[c for c in stages["audit"].get("checks",[]) if c.get("status")=="fail" and c.get("id") in ("no_secrets","gate_if_adult")]
+        if _fails: return _err("publish audit blocking failures; nothing published", blocking=_fails, stages=stages)
+        return _ok(name=name, staged=True, published=False, shipped=False,
+                   next_step=f"generator_release_prepare(name='{name}') then generator_release_confirm with its token", stages=stages)
     except Exception as e:
         return _err(str(e), stages=stages)
 
@@ -3032,6 +3034,8 @@ async def server_state_backup(name: Annotated[str, Field(description='Generator 
     trimmed = bytes(state).rstrip(b"\x00")
     out_path = path or f"{gen}-server-state.bin"
     Path(out_path).write_bytes(trimmed)
+    Path(str(out_path)+".json").write_text(json.dumps(
+        {"generator":gen,"stateBytes":total,"fileBytes":len(trimmed),"sha256":sha}))
     return json.dumps({"ok": digest == sha, "generator": gen, "path": out_path,
                        "stateBytes": total, "storedBytes": stored, "fileBytes": len(trimmed),
                        "sha256": sha, "sha256_verified": digest == sha,
@@ -3045,7 +3049,20 @@ async def server_state_restore(path: Annotated[str, Field(description='Local bac
     import base64, hashlib, secrets, struct
     gen = name or SESSION.generator_name
     if not gen: return _err("No generator. Call start first or pass name.")
-    file_bytes = Path(path).read_bytes()
+    _rp=Path(path).resolve(); _cwd=Path.cwd().resolve()
+    if _cwd not in _rp.parents:
+        return _err("restore path must be inside the working directory/workspace", path=str(_rp))
+    file_bytes = _rp.read_bytes()
+    _side=Path(str(_rp)+".json")
+    if _side.is_file():
+        _meta=json.loads(_side.read_text())
+        if _meta.get("generator") not in (None,gen):
+            return _err("backup sidecar is for a different generator", sidecar=_meta)
+        _total=int(_meta.get("stateBytes") or 0)
+        if _total>len(file_bytes):
+            file_bytes=file_bytes+b"\x00"*(_total-len(file_bytes))
+        if _meta.get("sha256") and hashlib.sha256(file_bytes).hexdigest()!=_meta["sha256"]:
+            return _err("backup does not match sidecar sha256; refusing")
     L = len(file_bytes); file_sha = hashlib.sha256(file_bytes).hexdigest()
     backup_info = None
     if not skip_backup:

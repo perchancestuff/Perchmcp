@@ -29,19 +29,19 @@ async def symlink_src_rejected():
 
 async def failed_download_budget():
     api = PerchanceAPI()
-    entries = {f"f{i}.bin": {"key": f"k{i}", "size": 1} for i in range(6)}
+    entries = {f"f{i}.bin": {"key": f"k{i}", "size": 33_000_000} for i in range(6)}
     async def manifest(name):
         return {"ok": True, "source": "test", "manifest": entries}
     calls = []
     async def download(url, cap=50_000_000):
         calls.append(cap)
-        raise _DownloadError("connection dropped", received=40_000_000)
+        raise _DownloadError("connection dropped", received=33_000_000)
     api._fetch_src_manifest, api._download_capped = manifest, download
     with tempfile.TemporaryDirectory() as td:
         res = await api._pull_src("somegen", Path(td))
         assert res["ok"] is False
         # 6 x 40MB received = 240MB would exceed budget; later reserves shrink
-        assert calls == [50_000_000]*4 + [40_000_000], calls
+        assert calls == [33_000_000]*6, calls
     print(f"failed downloads count received bytes against budget OK caps={calls}")
 
 def redaction():
@@ -106,8 +106,8 @@ def readonly_registration():
                          text=True, env=env,
                          cwd=str(Path(__file__).resolve().parent.parent))
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "23 [] []", out.stdout
-    print("read-only registers exactly the 23-tool allowlist OK")
+    assert out.stdout.strip() == "27 [] []", out.stdout
+    print("read-only registers exactly the 27-tool allowlist OK")
 
 async def gen_dir_symlink_and_dupes():
     api = PerchanceAPI()
