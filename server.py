@@ -2054,14 +2054,16 @@ async def factory_ship(name: Annotated[str, Field(description='New generator nam
     stages={}
     try:
         stages["create"]=json.loads(await create_generator(name, template))
-        if stages["create"].get("error"): return _err("create failed", stages=stages)
+        if not stages["create"].get("ok"): return _err("create failed, aborting before any write", stages=stages)
         stages["start"]=json.loads(await start(name)); await asyncio.sleep(5)
+        if not stages["start"].get("ok", True) and stages["start"].get("error"): return _err("start failed", stages=stages)
+        stages["pull"]=json.loads(await pull(name, force=True))
         if model: stages["write_model"]=json.loads(await write_local(name,"model",model))
         if output: stages["write_output"]=json.loads(await write_local(name,"output",output))
         if model or output:
             stages["push_dry"]=json.loads(await push_all(name, dry_run=True))
-            stages["push"]=json.loads(await push_all(name, dry_run=False, force=True))
-            if stages["push"].get("error"): return _err("push failed", stages=stages)
+            stages["push"]=json.loads(await push_all(name, dry_run=False))
+            if not stages["push"].get("ok"): return _err("push failed", stages=stages)
         stages["console"]=json.loads(await console_errors())
         stages["audit"]=json.loads(await audit_publish(name))
         stages["screenshot"]=json.loads(await generator_screenshot(name))
@@ -2142,9 +2144,14 @@ async def delete_generator(name: Annotated[str, Field(description='Generator nam
         data, err = await _account_call("/api/getGeneratorPageData", f"{{generatorName:{json.dumps(name)}}}")
         if err: return err
         gen = data.get("generator") or {}
+        if not gen or not (gen.get("name") or gen.get("id")):
+            return _err(f"cannot verify {name} is blank (unknown record); refusing", name=name)
         html_len = len(gen.get("outputTemplate") or "")
-        if html_len > 1000:
-            return _err(f"{name} has real content (outputTemplate {html_len} bytes); pass force=true to delete anyway", name=name)
+        model_len = len(gen.get("modelText") or "")
+        src = gen.get("srcManifest") or {}
+        src_n = len(src.get("files") or src) if isinstance(src, dict) else len(src or [])
+        if html_len > 1000 or model_len > 1000 or src_n:
+            return _err(f"{name} has real content (output {html_len}B, model {model_len}B, src files {src_n}); pass force=true to delete anyway", name=name)
     data, err = await _account_call("/api/deleteGenerator", f"{{generatorName:{json.dumps(name)}}}")
     if err: return err
     after, _ = await _account_call("/api/getGeneratorPageData", f"{{generatorName:{json.dumps(name)}}}")

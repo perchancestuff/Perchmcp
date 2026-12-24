@@ -12,12 +12,21 @@ Live/account tools still need start() first, same as MCP.
 import asyncio, inspect, json, sys
 if not hasattr(sys, "_perch_argv_saved"):
     sys._perch_argv_saved = sys.argv[:]
-    sys.argv = [sys.argv[0]]  # keep server.py flag parsing out of your app
+    sys.argv = [sys.argv[0]]
 import server as _server
+sys.argv = sys._perch_argv_saved  # restore host argv
+
+def _allowed():
+    import os
+    if os.environ.get("PERCH_READ_ONLY") in ("1","true","yes"): return _server._READ_ONLY
+    prof = os.environ.get("PERCH_PROFILE","full").lower()
+    return {"core": _server._CORE, "live": _server._LIVE}.get(prof)  # None = full
 
 def _tools():
+    allow = _allowed()
     return {n: f for n, f in vars(_server).items()
-            if inspect.iscoroutinefunction(f) and not n.startswith("_")}
+            if inspect.iscoroutinefunction(f) and not n.startswith("_")
+            and (allow is None or n in allow)}
 
 TOOLS = sorted(_tools())
 
