@@ -1,6 +1,6 @@
 # perch: operating manual
 
-Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 87 tools.
+Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 90 tools.
 
 ## When to use
 

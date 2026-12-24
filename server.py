@@ -69,7 +69,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts dynamic_meta stale_check import_graph help_tools history".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","full").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -2160,6 +2160,97 @@ async def diff_patches(name: Annotated[str, Field(description='Generator name; e
         "keys": sorted(patches[0].keys()) if patches and isinstance(patches[0], dict) else []},
         ensure_ascii=False, indent=2, default=str)
 
+
+async def _duplicate(name):
+    fields = ("{generatorName:%s, outputTemplateOverride:null, modelTextOverride:null,"
+              " srcManifestOverride:null, editorClientId:localStorage.getItem('perchanceEditorClientId')}"
+              % json.dumps(name))
+    return await _account_call("/api/duplicateGenerator", fields)
+
+async def _rename_any(old, new):
+    data, err = await _account_call("/api/getGeneratorPageData", f"{{generatorName:{json.dumps(old)}}}")
+    if err: return None, err
+    gen = data.get("generator") or {}
+    if not gen.get("id"):
+        return None, _err(f"No generator id for {old}; created copy left as-is", created=old, keys=sorted(gen)[:20])
+    fields = ("{currentName:%s, newName:%s, generatorId:%s, expectedRenameRevision:%s,"
+              " operationId:crypto.randomUUID(), editorClientId:localStorage.getItem('perchanceEditorClientId')}"
+              % (json.dumps(old), json.dumps(new), json.dumps(gen["id"]), json.dumps(gen.get("renameRevision"))))
+    # operationId must match settle, so do both legs in one in-page call
+    if not SESSION.running: return None, _err("No live session. Call start first.")
+    js = f"""async () => {{
+      const user = window.app?.store?.data?.user || {{}};
+      if (!user.email || !user.sessionToken) return {{status:'not-signed-in'}};
+      const operationId = crypto.randomUUID();
+      const editorClientId = localStorage.getItem('perchanceEditorClientId');
+      const post = (ep, body) => fetch(ep, {{method:'POST', headers:{{'Content-Type':'application/json'}},
+        body: JSON.stringify({{email:user.email, sessionToken:user.sessionToken, ...body}})}})
+        .then(r => r.json()).catch(() => ({{status:'fetch-failed'}}));
+      const data = await post('/api/changeGeneratorName', {{currentName:{json.dumps(old)}, newName:{json.dumps(new)},
+        generatorId:{json.dumps(gen["id"])}, expectedRenameRevision:{json.dumps(gen.get("renameRevision"))}, operationId, editorClientId}});
+      let settle = null;
+      if (data.status === 'success') settle = await post('/api/settleGeneratorRename',
+        {{generatorId:{json.dumps(gen["id"])}, operationId, expectedRenameRevision:{json.dumps(gen.get("renameRevision"))}}});
+      return {{status:data.status, from:{json.dumps(old)}, to:{json.dumps(new)}, response:data, settle}};
+    }}"""
+    result = await SESSION.evaluate(js, frame="page")
+    data = result.get("result") if isinstance(result, dict) else result
+    return data, None
+
+@mcp.tool()
+async def duplicate_generator(name: Annotated[str, Field(description='Generator to duplicate; empty = open generator')] = "", new_name: Annotated[str, Field(description='Optional name for the copy; empty keeps the server-assigned name')] = "") -> str:
+    """Duplicate a generator server-side into your account (saved state; unsaved live edits are not included). Returns newGeneratorName, renamed to new_name if given. Requires start first. Not fork_generator (local workspace copy only); not create_generator (blank/template start)."""
+    src = name or SESSION.generator_name
+    if not src: return _err("No generator given and none open. Call start first or pass name.")
+    data, err = await _duplicate(src)
+    if err: return err
+    created = data.get("newGeneratorName")
+    out = {"ok": data.get("status") == "success", "source": src, "created": created, "response": data}
+    if created and new_name and new_name != created:
+        ren, rerr = await _rename_any(created, new_name)
+        out["rename"] = ren or rerr
+        out["ok"] = bool(ren and ren.get("status") == "success")
+        if out["ok"]: out["created"] = new_name
+    return json.dumps(out, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool()
+async def create_generator(name: Annotated[str, Field(description='Name for the new generator (must be free, 4+ chars)')], template: Annotated[str, Field(description='Generator to copy as the starting point; empty = open generator')] = "") -> str:
+    """Create a new generator in your account. Perchance has no create endpoint, so this duplicates template (or the open generator) and renames the copy to name; overwrite panes after with write_live/push_all. Requires start first. Not fork_generator (local only); not duplicate_generator (keeps source content under a copy name)."""
+    if len(name) < 4: return _err("Name must be 4+ characters", name=name)
+    src = template or SESSION.generator_name
+    if not src: return _err("No template given and none open. Call start first or pass template.")
+    data, err = await _duplicate(src)
+    if err: return err
+    created = data.get("newGeneratorName")
+    if not created:
+        return json.dumps({"ok": False, "template": src, "response": data}, ensure_ascii=False, indent=2, default=str)
+    ren, rerr = await _rename_any(created, name)
+    ok = bool(ren and ren.get("status") == "success")
+    return json.dumps({"ok": ok, "name": name if ok else created, "template": src,
+                       "created_as": created, "rename": ren or rerr}, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def download_generator(name: Annotated[str, Field(description='Generator name to download')], path: Annotated[str, Field(description='Output file path; empty = workspace/<name>/<name>-download.<ext>')] = "") -> str:
+    """Download a generator as a standalone HTML file via /api/downloadGenerator and save it to disk, returning path, bytes, sha256 and content-type. Browser-free. Not pull (source into workspace panes/src); not fetch_generator (inline source)."""
+    import hashlib, urllib.request, urllib.parse
+    url = "https://perchance.org/api/downloadGenerator?generatorName=" + urllib.parse.quote(name)
+    def grab():
+        req = urllib.request.Request(url, headers={"User-Agent": "perch-mcp"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.read(), r.headers.get("Content-Type", ""), r.headers.get("Content-Disposition", "")
+    try:
+        blob, ctype, disp = await asyncio.to_thread(grab)
+    except Exception as e:
+        return _err(f"download failed: {e}", name=name, url=url)
+    ext = ".zip" if "zip" in ctype else ".html" if "html" in ctype else ".json" if "json" in ctype else ".bin"
+    m = re.search(r'filename="?([^";]+)', disp or "")
+    out = Path(path) if path else WORKSPACE.root / name / (m.group(1) if m else f"{name}-download{ext}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(blob)
+    return _ok(name=name, path=str(out), bytes=len(blob), content_type=ctype,
+               sha256=hashlib.sha256(blob).hexdigest(),
+               head=blob[:200].decode("utf-8", "replace") if "zip" not in ctype else None)
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def stale_check(name: Annotated[str, Field(description='Generator name; empty = every generator in the workspace')] = "") -> str:
     """Check workspace copies against remote: per generator, whether local files changed since last pull, whether remote changed since last pull, or both (conflict risk before push_all). Browser-free, read-only. Use before pushing, or after editing in the browser. Not workspace_status (local only); not pull (overwrites local); not diff_local (line diff for one generator)."""
@@ -2450,7 +2541,7 @@ TOOL_GROUPS = [
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
-    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches"),
+    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator"),
 ]
 
 def _pretty_tools() -> None:
