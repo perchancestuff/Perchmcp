@@ -240,6 +240,19 @@ A full TTS reader (Kokoro, Pocket, Piper, voice cloning, audiobooks) upgraded to
 
 ---
 
+
+## Python library
+
+perch is also a plain Python API for Perchance, no MCP client needed. One core, two front doors: MCP for agents, import for your own code.
+
+    import perch
+    api = perch.Perch()
+    print(api.generator_stats('forge-crm'))  # sync
+    print(await api.aops_report(3))          # async, a- prefix
+    print(perch.TOOLS)                       # every tool by name
+
+Live/account tools still need api.start(name) first, same as MCP.
+
 ## Credits & Attribution
 
 Inspired by [Nightomaru/perchance-editor-mcp](https://github.com/Nightomaru/perchance-editor-mcp).  
