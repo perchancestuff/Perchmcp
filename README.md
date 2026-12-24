@@ -137,7 +137,7 @@ Call `help_tools` for the guided tour.
 ```bash
 python server.py --read-only     # 27 read-only tools only
 python server.py --profile=core  # 34 tools
-python server.py --profile=live  # 82 tools
+python server.py --profile=live  # 100 tools
 # default = full (99)
 ```
 
