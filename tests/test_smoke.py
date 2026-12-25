@@ -1,5 +1,4 @@
 """End-to-end MCP stdio smoke test."""
-
 import asyncio
 import sys
 from pathlib import Path
@@ -18,18 +17,25 @@ async def _smoke():
 
     async with stdio_client(params) as (rd, wr), ClientSession(rd, wr) as session:
         await session.initialize()
-
         tools = await session.list_tools()
-        assert any(t.name == "workspace_status" for t in tools.tools), (
-            "workspace_status missing from MCP tool list"
+
+        assert any(t.name == "inspect" for t in tools.tools), (
+            "inspect missing from MCP tool list"
         )
 
-        result = await session.call_tool("workspace_status", {})
+        result = await session.call_tool(
+            "inspect",
+            {
+                "operation": "workspace_status",
+                "args_json": "{}",
+            },
+        )
+
         is_error = getattr(
             result, "isError", getattr(result, "is_error", False)
         )
-        assert not is_error, f"workspace_status failed: {result.content}"
-        assert result.content, "workspace_status returned no content"
+        assert not is_error, f"inspect workspace_status failed: {result.content}"
+        assert result.content, "inspect workspace_status returned no content"
 
 
 def test_stdio_smoke():

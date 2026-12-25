@@ -12,6 +12,7 @@ Run:
 """
 
 from __future__ import annotations
+import inspect as pyinspect
 
 import asyncio, contextlib, os
 import base64
@@ -68,8 +69,8 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live (default) adds session/UI/sync/release tools; full adds account/admin/plugin tools.
 import os as _os
-_READ_ONLY=set("pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local read_file_local diff_src generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph help_tools history fetch_generators generator_version autocomplete".split())
-_CORE=_READ_ONLY|set("edit_list patch_local write_local write_file_local move_src fork_generator snapshot_generator".split())
+_READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local diff_src generator_screenshot autocomplete".split())
+_CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch collab_key collab_key_regenerate collab_key_delete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
@@ -373,27 +374,56 @@ async def workspace_status(name: Annotated[str | None, Field(description='Genera
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-async def read_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model", offset: Annotated[int, Field(description='1-indexed line number to start reading from')] = 1, limit: Annotated[int, Field(description='Maximum number of lines or items to return')] = 200) -> str:
-    """Read a pane from the local workspace as numbered lines; pull the generator first if it is not there yet. offset/limit page through large panes. Read-only; use grep_source to search, read_live for unsaved editor state. Pane only (main.pjs/index.html). Not read_file_local for arbitrary workspace files, not read_live for the live editor."""
+async def read_local(
+    name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
+    pane: Annotated[str, Field(description="Editor pane: model or output")] = "model",
+    offset: Annotated[int, Field(description="1-indexed starting line")] = 1,
+    limit: Annotated[int, Field(description="Maximum lines or items")] = 200,
+    scope: Annotated[str, Field(description="Read target: pane or file")] = "pane",
+    path: Annotated[str | None, Field(description="Workspace-relative path; required for file scope")] = None,
+    as_b64: Annotated[bool, Field(description="Return file content as Base64")] = False,
+) -> str:
+    """Read a local generator pane or arbitrary workspace file. Read-only."""
     try:
-        text = WORKSPACE.read_pane(name, pane)
-        lines = text.splitlines()
-        start = max(1, offset)
-        end = min(len(lines), start + limit - 1)
-        numbered = [f"{i}|{lines[i-1]}" for i in range(start, end + 1)]
-        return _ok(
-            name=name,
-            pane=pane,
-            offset=start,
-            end=end,
-            total_lines=len(lines),
-            lines=numbered,
-            truncated=end < len(lines),
-        )
+        if scope == "pane":
+            text = WORKSPACE.read_pane(name, pane)
+            lines = text.splitlines()
+            start_line = max(1, offset)
+            end = min(len(lines), start_line + limit - 1)
+            numbered = [f"{i}|{lines[i-1]}" for i in range(start_line, end + 1)]
+            return _ok(
+                name=name, pane=pane, offset=start_line, end=end,
+                total_lines=len(lines), lines=numbered,
+                truncated=end < len(lines),
+            )
+
+        if scope == "file":
+            if not path:
+                return _err("path is required when scope=file")
+            fp = _safe_gen_path(name, path)
+            if not fp.is_file():
+                return _err(f"no such file: {path}")
+            raw = fp.read_bytes()
+            out = {
+                "ok": True, "name": name, "path": path,
+                "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+            }
+            if as_b64:
+                out["content_b64"] = base64.b64encode(raw).decode()
+            else:
+                try:
+                    file_text = raw.decode("utf-8")
+                    out["content"] = file_text[:60_000]
+                    out["truncated"] = len(file_text) > 60_000
+                    out["binary"] = False
+                except UnicodeDecodeError:
+                    out["content_b64"] = base64.b64encode(raw).decode()
+                    out["binary"] = True
+            return json.dumps(out, ensure_ascii=False, indent=2)
+
+        return _err("Unknown scope; use 'pane' or 'file'")
     except Exception as e:
         return _err(str(e))
-
-
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 @_serialize_workspace
 async def outline(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")] = "model", limit: Annotated[int, Field(description='Maximum number of lines or items to return')] = 200) -> str:
@@ -637,31 +667,59 @@ async def patch_local(
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 @_serialize_workspace
-async def write_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], content: Annotated[str | None, Field(description='Full text content to write; use content_b64 instead for binary')] = None,
-                      content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None) -> str:
-    """Replace the entire content of a local workspace pane (model or output); pass content for text or content_b64 for binary-safe writes. Destructive locally: the previous pane content is overwritten, but nothing reaches the generator until push_all or apply_live. Prefer patch_local for small edits. Whole local pane. Not write_file_local for arbitrary files, not write_live for the live editor."""
+async def write_local(
+    name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
+    pane: Annotated[str, Field(description="Editor pane: model or output; used when scope=pane")] = "model",
+    content: Annotated[str | None, Field(description='Text content to write; use content_b64 for binary')] = None,
+    content_b64: Annotated[str | None, Field(description='Base64-encoded content for binary-safe writes')] = None,
+    scope: Annotated[str, Field(description="Write target: pane or file")] = "pane",
+    path: Annotated[str | None, Field(description="Workspace-relative file path; required when scope=file")] = None,
+) -> str:
+    """Replace a local pane or write a workspace file. Local only; nothing is published."""
     try:
         if (content is None) == (content_b64 is None):
             return _err("Give exactly one of content / content_b64")
-        if content_b64 is not None:
-            raw = base64.b64decode(content_b64, validate=True)
-            pane_l = pane.lower()
-            if pane_l in ("model", "main", "main.pjs", "lists"):
-                fp = WORKSPACE.model_path(name)
-            elif pane_l in ("output", "html", "index", "index.html"):
-                fp = WORKSPACE.output_path(name)
+
+        if scope == "pane":
+            if content_b64 is not None:
+                raw = base64.b64decode(content_b64, validate=True)
+                pane_l = pane.lower()
+                if pane_l in ("model", "main", "main.pjs", "lists"):
+                    fp = WORKSPACE.model_path(name)
+                elif pane_l in ("output", "html", "index", "index.html"):
+                    fp = WORKSPACE.output_path(name)
+                else:
+                    return _err(f"Unknown pane '{pane}'. Use 'model' or 'output'.")
+                fp.write_bytes(raw)
+                result = {
+                    "ok": True, "name": name, "pane": pane,
+                    "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "binary": True,
+                }
             else:
-                return _err(f"Unknown pane '{pane}'. Use 'model' or 'output'.")
+                result = WORKSPACE.write_pane(name, pane, content)
+            return json.dumps(result, ensure_ascii=False, indent=2)
+
+        if scope == "file":
+            if not path:
+                return _err("path is required when scope=file")
+            raw = (
+                content.encode()
+                if content is not None
+                else base64.b64decode(content_b64, validate=True)
+            )
+            fp = _safe_gen_path(name, path)
+            fp.parent.mkdir(parents=True, exist_ok=True)
             fp.write_bytes(raw)
-            result = {"ok": True, "name": name, "pane": pane, "bytes": len(raw),
-                      "sha256": hashlib.sha256(raw).hexdigest(), "binary": True}
-        else:
-            result = WORKSPACE.write_pane(name, pane, content)
-        return json.dumps(result, ensure_ascii=False, indent=2)
+            return _ok(
+                name=name, path=path, bytes=len(raw),
+                sha256=hashlib.sha256(raw).hexdigest(),
+            )
+
+        return _err("Unknown scope; use 'pane' or 'file'")
     except Exception as e:
         return _err(str(e))
-
-
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def diff_local(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], pane: Annotated[str, Field(description="Editor pane: 'model' (main.pjs DSL) or 'output' (index.html)")], new_content: Annotated[str, Field(description='Proposed full pane content to diff against current')], context: Annotated[int, Field(description='Lines of context around each diff hunk')] = 2) -> str:
     """Show unified diff of current local pane vs proposed new_content (dry-run). Pane diff, dry-run. Not diff_src, which diffs src/ files against the server manifest."""
@@ -3407,6 +3465,50 @@ async def help_tools() -> str:
         "roadmap": [],
     }
     return json.dumps(guide, indent=2)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def inspect(
+    operation: Annotated[str, Field(description="Read-only operation: fetch_generator, list_src, get_src, workspace_status, history, generator_stats, recent_generators, community_posts, dynamic_meta, fetch_generators, generator_version, stale_check, import_graph, help_tools")],
+    args_json: Annotated[str, Field(description="JSON object containing the selected operation's original arguments")] = "{}",
+) -> str:
+    """Consolidated browser-free inspection and analysis."""
+    if not isinstance(args_json, str):
+        return _err("args_json must be a JSON string")
+    try:
+        args = json.loads(args_json) if args_json.strip() else {}
+    except Exception as e:
+        return _err(f"Invalid args_json: {e}")
+    if not isinstance(args, dict):
+        return _err("args_json must be a JSON object")
+
+    operations = {
+        "fetch_generator": fetch_generator,
+        "list_src": list_src,
+        "get_src": get_src,
+        "workspace_status": workspace_status,
+        "history": history,
+        "generator_stats": generator_stats,
+        "recent_generators": recent_generators,
+        "community_posts": community_posts,
+        "dynamic_meta": dynamic_meta,
+        "fetch_generators": fetch_generators,
+        "generator_version": generator_version,
+        "stale_check": stale_check,
+        "import_graph": import_graph,
+        "help_tools": help_tools,
+    }
+
+    fn = operations.get(operation)
+    if fn is None:
+        return _err(f"Unknown inspect operation: {operation}",
+                    allowed=sorted(operations))
+
+    try:
+        pyinspect.signature(fn).bind(**args)
+    except TypeError as e:
+        return _err(f"Invalid arguments for {operation}: {e}")
+    return await fn(**args)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
