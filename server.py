@@ -69,9 +69,9 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live (default) adds session/UI/sync/release tools; full adds account/admin/plugin tools.
 import os as _os
-_READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot autocomplete".split())
+_READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch collab_key collab_key_regenerate collab_key_delete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -1034,6 +1034,53 @@ async def move_src_live(old_path: Annotated[str, Field(description='Current file
                        "to": new_path, "sha256": data.get("sha256"),
                        "size": data.get("size"), "deleted": deleted}),
                       ensure_ascii=False, indent=2)
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def inspect_src_live(
+    operation: Annotated[str, Field(description="Operation: 'list' or 'read'")],
+    path: Annotated[str | None, Field(description="Required for operation=read")] = None,
+) -> str:
+    """Inspect live editor src/: list files or read one file. Requires a running session. Does not auto-pull."""
+    if operation == "list":
+        if path is not None:
+            return _err("operation='list' does not accept path")
+        return await list_src_live()
+    if operation == "read":
+        if not path:
+            return _err("operation='read' requires path")
+        return await read_src_live(path)
+    return _err("Unknown operation; use 'list' or 'read'")
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def edit_src_live(
+    operation: Annotated[str, Field(description="Operation: 'write' or 'move'; deletion is a separate tool")],
+    path: Annotated[str | None, Field(description="Required for operation=write")] = None,
+    content: Annotated[str | None, Field(description="Text content for operation=write")] = None,
+    content_b64: Annotated[str | None, Field(description="Base64 content for binary-safe operation=write")] = None,
+    save: Annotated[bool, Field(description="Also save server-side after the change")] = False,
+    force: Annotated[bool, Field(description="Override dirty-draft protection when saving")] = False,
+    old_path: Annotated[str | None, Field(description="Source path for operation=move")] = None,
+    new_path: Annotated[str | None, Field(description="Destination path for operation=move")] = None,
+    overwrite: Annotated[bool, Field(description="Allow operation=move to replace the destination")] = False,
+) -> str:
+    """Write or move a live editor src/ file. Uses the original serialized operations, dirty-draft checks, and SHA-256 move verification. Deletion remains separate."""
+    if operation == "write":
+        if not path:
+            return _err("operation='write' requires path")
+        if old_path is not None or new_path is not None or overwrite:
+            return _err("operation='write' does not accept old_path, new_path, or overwrite")
+        return await write_src_live(path, content, content_b64, save, force)
+
+    if operation == "move":
+        if not old_path or not new_path:
+            return _err("operation='move' requires old_path and new_path")
+        if path is not None or content is not None or content_b64 is not None:
+            return _err("operation='move' does not accept path or content")
+        return await move_src_live(old_path, new_path, save, overwrite, force)
+
+    return _err("Unknown operation; use 'write' or 'move'. Use delete_src_live for deletion.")
+
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def push_src(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, save: Annotated[bool, Field(description='Also save server-side after the change (owned/collab generators only)')] = True, force: Annotated[bool, Field(description='Reconcile a dirty draft left by a failed push')] = False, overwrite_remote: Annotated[bool, Field(description='Overwrite remote src that diverged from pull baseline')] = False) -> str:
@@ -2184,7 +2231,7 @@ async def community_posts(limit: Annotated[int, Field(description='Max posts to 
     except Exception as e:
         return _err(str(e))
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def generator_screenshot(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], path: Annotated[str, Field(description='Local path to save the JPEG; empty = workspace <name>/screenshot.jpg')] = "") -> str:
     """Download a generator's public screenshot (the og:image Perchance serves for shared links) as a JPEG, browser-free. Use to see what a generator looks like without opening it, or to check its share preview image. Screenshot may lag recent edits. Not shot (live session screenshot of the open preview); not dynamic_meta (share title/description)."""
     try:
@@ -3151,9 +3198,9 @@ async def generator_version(name: Annotated[str, Field(description='Generator na
                        "version": data}, ensure_ascii=False, indent=2, default=str)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def autocomplete(prefix: Annotated[str, Field(description='Code/text before the cursor')], suffix: Annotated[str, Field(description='Code/text after the cursor')] = "", content_type: Annotated[str, Field(description='Editor content type, e.g. modelText or outputTemplate')] = "modelText") -> str:
-    """Editor copilot completion via editor-copilot.perchance.org/api/autocomplete: given prefix/suffix around a cursor, returns the predicted insertion text. Requires start first (runs in page). Read-only. Not ai_text (generator AI plugin); not eval_js (runs code)."""
+    """Editor copilot completion via editor-copilot.perchance.org/api/autocomplete. Requires a running browser session and sends a POST request. Not available in read-only mode. Not ai_text (generator AI plugin); not eval_js (runs code)."""
     if not SESSION.running: return _err("No live session. Call start first.")
     js = f"""async () => {{
       const r = await fetch("https://editor-copilot.perchance.org/api/autocomplete", {{
@@ -3466,23 +3513,37 @@ async def comments_embed(channel: Annotated[str, Field(description='Comments cha
 async def help_tools() -> str:
     """Operating guide for perch: which tool for which job, workflow order (pull, edit, push, save), safety rules. Call first in a new session or when unsure which tool fits; guidance only, changes nothing. Not workspace_status (disk state) or generator_stats (public stats)."""
     guide = {
-        "product": "perch — full MCP control for Perchance generators",
-        "read_source": "pull → outline / analyze_lists / grep_source / read_local / find_list",
-        "edit_lists": "edit_list (semantic) or patch_local (exact text)",
+        "product": "perch — MCP control for Perchance generators",
+        "profiles": {
+            "read-only": "11 tools; browser-free, no eval, no remote writes. Local workspace cache updates are permitted only through pull/auto-pull. generator_screenshot is a documented local JPEG artifact-write exception.",
+            "core": "17 tools; read-only capabilities plus local workspace editing.",
+            "live": "46 tools; default profile, adds browser session, live editor, sync, and release workflows.",
+            "full": "110 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
+        },
+        "read_source": "pull (include_src when needed) → inspect(operation=...) / outline / analyze_lists / grep_source / read_local / find_list",
+        "inspection": "inspect(operation=..., args_json=...) consolidates browser-free analysis. Its operations do not auto-pull.",
+        "edit_lists": "edit_list for semantic edits; patch_local for exact text changes.",
         "live_session": "start → status → read_live / write_live / patch_live / refresh",
-        "src_files": "pull (include_src) → diff_src → push_src / push_all (dry_run first, delete=true for remote deletes)",
-        "push": "push_all syncs panes+src in one plan; push_src is src only; both verify after save",
-        "ai_plugins": "generate_image / generate_text call Perchance plugins in the live generator (gen must import text-to-image-plugin / ai-text-plugin)",
-        "ui_test": "click / type_text / eval_js / shot / batch",
+        "src_files": "pull (include_src) → diff(target='src') → push_src or push_all (dry_run first)",
+        "live_src_inspection": "inspect_src_live(operation='list'|'read'); requires a running session and does not auto-pull.",
+        "live_src_editing": "edit_src_live(operation='write'|'move'); deletion remains delete_src_live. These preserve the original serialized operations and safety checks.",
+        "sync": "push_src handles src only; push_all syncs panes and src. Both support dry_run; remote deletion requires explicit delete=true.",
+        "autocomplete": "Live-only; requires a running browser session and sends a POST to the Perchance editor Copilot endpoint. Not available in read-only/core.",
+        "ui_test": "eval_js / shot / snapshot / batch remain in live. click / hover / type_text / press / wait / set_viewport are full-only.",
+        "deprecated_tools": "Legacy inspect operations, local file aliases, diff_local/diff_src, and legacy live-src list/read/write/move tools remain available only in full.",
         "rules": [
-            "Workspace is source of truth; live apply is optional push",
-            "Prefer pull + local tools for reading (no Cloudflare)",
-            "main.pjs is Perchance DSL, not JavaScript",
-            "Never put secrets in generators (they are public)",
-            "Collab keys are credentials — pass as args only",
-            "Live start runs Cloudflare ladder unless engine+headed forced",
+            "Workspace is the source of truth; pushing is an explicit remote operation.",
+            "Read-only mode prevents remote writes, browser use, and eval; pull/auto-pull may update the local workspace cache.",
+            "inspect operations do not auto-pull.",
+            "generator_screenshot is browser-free but writes a local JPEG artifact; it is marked readOnlyHint=False.",
+            "autocomplete requires a live browser session and performs a POST; it is not read-only.",
+            "main.pjs is Perchance DSL, not JavaScript.",
+            "Never put secrets in generators; generator content is public.",
+            "Collab keys are credentials — pass as arguments only.",
+            "Live start runs the Cloudflare ladder unless engine and headed modes are forced."
         ],
-        "roadmap": [],
+        "help_tools": "Call help_tools for the guided tour of profiles, workflows, and safety rules.",
+        "roadmap": []
     }
     return json.dumps(guide, indent=2)
 
@@ -3676,15 +3737,15 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
 
 
 TOOL_GROUPS = [
-    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph fetch_generators generator_version"),
-    ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src"),
-    ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors"),
-    ("Sync & save", "init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo generator_release_prepare generator_release_status generator_release_confirm"),
-    ("UI automation", "eval_js click hover type_text press snapshot wait set_viewport shot batch generator_test generator_check"),
+    ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph fetch_generators generator_version inspect"),
+    ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src diff"),
+    ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors autocomplete"),
+    ("Sync & save", "init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo generator_release_prepare generator_release_status generator_release_confirm list_src_live read_src_live write_src_live move_src_live"),
+    ("UI automation", "eval_js snapshot shot batch generator_test generator_check click hover type_text press wait set_viewport"),
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
-    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete autocomplete server_state_backup server_state_restore ops_report factory_ship"),
+    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),
 ]
 
 def _pretty_tools() -> None:
