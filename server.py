@@ -69,7 +69,7 @@ mcp = FastMCP(
 # (or PERCH_PROFILE) trims context: core is browser-free + local edits,
 # live (default) adds session/UI/sync/release tools; full adds account/admin/plugin tools.
 import os as _os
-_READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff_local diff_src generator_screenshot autocomplete".split())
+_READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot autocomplete".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft list_src_live read_src_live write_src_live delete_src_live move_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js click hover type_text shot snapshot press set_viewport wait batch collab_key collab_key_regenerate collab_key_delete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
@@ -1206,6 +1206,26 @@ async def diff_src(name: Annotated[str, Field(description='Generator name, the <
         "adds": [], "changed": [], "unchanged": [],
         "deletes": sorted((remote.get("files") or {}).keys()),
         "local_files": {}}, note="No local src/ dir; treated as empty.")
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def diff(
+    name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')],
+    target: Annotated[str, Field(description="Comparison target: 'pane' or 'src'")] = "pane",
+    pane: Annotated[str | None, Field(description="Required for target=pane: 'model' or 'output'")] = None,
+    new_content: Annotated[str | None, Field(description="Required for target=pane: proposed full pane content")] = None,
+    context: Annotated[int, Field(description="Lines of context around each pane diff hunk")] = 2,
+) -> str:
+    """Read-only workspace diff. target=pane compares a local pane with proposed content; target=src compares local src/ files with the saved remote manifest. No writes."""
+    if target == "pane":
+        if pane is None or new_content is None:
+            return _err("target='pane' requires both pane and new_content")
+        return await diff_local(name, pane, new_content, context)
+    if target == "src":
+        if pane is not None or new_content is not None or context != 2:
+            return _err("target='src' accepts only name and target; pane, new_content, and non-default context are not valid")
+        return await diff_src(name)
+    return _err("Unknown diff target; use 'pane' or 'src'")
+
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def push_all(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], dry_run: Annotated[bool, Field(description='Report what would change without writing anything')] = True, delete: Annotated[bool, Field(description='Also delete remote files that no longer exist locally')] = False, force: Annotated[bool, Field(description='Push even if the remote diverged from the pull baseline (browser edits since pull would be overwritten)')] = False, panes_only: Annotated[bool, Field(description='Push panes only, leave remote src/ untouched (used by undo)')] = False) -> str:

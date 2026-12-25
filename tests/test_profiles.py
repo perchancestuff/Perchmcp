@@ -17,11 +17,11 @@ def count(env):
     return int(out.stdout.strip())
 
 for env, want in [
-    ({}, 57),
-    ({"PERCH_PROFILE": "core"}, 19),
-    ({"PERCH_PROFILE": "live"}, 57),
-    ({"PERCH_PROFILE": "full"}, 107),
-    ({"PERCH_READ_ONLY": "1"}, 13),
+    ({}, 56),
+    ({"PERCH_PROFILE": "core"}, 18),
+    ({"PERCH_PROFILE": "live"}, 56),
+    ({"PERCH_PROFILE": "full"}, 108),
+    ({"PERCH_READ_ONLY": "1"}, 12),
 ]:
     got = count(env)
     assert got == want, (env, got, want)

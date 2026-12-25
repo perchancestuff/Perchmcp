@@ -12,6 +12,7 @@ FULL_ONLY = [
 ]
 
 LEGACY_FILE = ["read_file_local", "write_file_local"]
+LEGACY_DIFF = ["diff_local", "diff_src"]
 
 LEGACY_INSPECT = [
     "fetch_generator", "list_src", "get_src", "workspace_status",
@@ -45,7 +46,7 @@ async def probe(env):
                     return ("exception", str(ex))
 
             results = {}
-            for n in FULL_ONLY + LEGACY_INSPECT + LEGACY_FILE:
+            for n in FULL_ONLY + LEGACY_INSPECT + LEGACY_FILE + LEGACY_DIFF:
                 results[n] = await call(n, {})
 
             inspect_result = await call(
@@ -56,10 +57,10 @@ async def probe(env):
 
 async def main():
     profiles = [
-        ("default", {}, 57),
-        ("core", {"PERCH_PROFILE": "core"}, 19),
-        ("live", {"PERCH_PROFILE": "live"}, 57),
-        ("read-only", {"PERCH_READ_ONLY": "1"}, 13),
+        ("default", {}, 56),
+        ("core", {"PERCH_PROFILE": "core"}, 18),
+        ("live", {"PERCH_PROFILE": "live"}, 56),
+        ("read-only", {"PERCH_READ_ONLY": "1"}, 12),
     ]
 
     for label, env, expected in profiles:
@@ -70,7 +71,7 @@ async def main():
         assert inspect_result[0] == "ok", (label, inspect_result)
         assert "help_tools" in inspect_result[1], (label, inspect_result)
 
-        for n in FULL_ONLY + LEGACY_INSPECT + LEGACY_FILE:
+        for n in FULL_ONLY + LEGACY_INSPECT + LEGACY_FILE + LEGACY_DIFF:
             assert n not in names, (label, n, "unexpectedly registered")
             kind, txt = results[n]
             assert kind != "ok" and "Unknown tool" in txt, (
@@ -80,10 +81,10 @@ async def main():
         print(f"{label}: {expected} tools; inspect callable; legacy tools blocked OK")
 
     names, _, _ = await probe({"PERCH_PROFILE": "full"})
-    assert len(names) == 107, len(names)
-    assert set(FULL_ONLY + LEGACY_INSPECT + LEGACY_FILE) <= names
+    assert len(names) == 108, len(names)
+    assert set(FULL_ONLY + LEGACY_INSPECT + LEGACY_FILE + LEGACY_DIFF) <= names
     assert "inspect" in names
-    print("full: 107 tools; legacy operations retained OK")
+    print("full: 108 tools; legacy operations retained OK")
 
 if __name__ == "__main__":
     asyncio.run(main())
