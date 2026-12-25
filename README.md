@@ -128,8 +128,8 @@ Undo that last push.
 | Perchance AI | 2 | Yes |
 | Plugins | 12 | Yes |
 | Account | 20 | Mixed |
-| Sharing & meta | 4 | Mixed |
-| **Total** | **110** | |
+| Sharing & meta | 5 | Mixed |
+| **Total** | **111** | |
 
 Call `help_tools` for the guided tour.
 
@@ -150,9 +150,9 @@ it requires a running browser session and is not available in read-only/core.
 
 ```bash
 python server.py --read-only     # 11 read-only tools
-python server.py --profile=core  # 17 tools
-python server.py --profile=live  # 46 tools (default)
-python server.py --profile=full  # 110 tools, all legacy/admin/plugin tools
+python server.py --profile=core  # 18 tools
+python server.py --profile=live  # 47 tools (default)
+python server.py --profile=full  # 111 tools, all legacy/admin/plugin tools
 ```
 
 `eval_js` is opt-in even in live/full: set `PERCH_ALLOW_EVAL=1` in the server env to enable arbitrary JS in the authenticated editor page.

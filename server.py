@@ -70,7 +70,7 @@ mcp = FastMCP(
 # live (default) adds session/UI/sync/release tools; full adds account/admin/plugin tools.
 import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
-_CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator".split())
+_CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
@@ -79,7 +79,8 @@ if _env_ro in ("1","true","yes","on"): _READONLY=True
 elif _env_ro not in ("","0","false","no","off"):
     raise SystemExit(f"perch: PERCH_READ_ONLY={_env_ro!r} not understood, use 1/true/yes/on or 0/false/no/off")
 _is_cli = _os.path.basename(sys.argv[0]) in ("server.py", "perch", "perch-mcp")
-_args = sys.argv[1:] if _is_cli else []
+_UI_COMMAND = _is_cli and len(sys.argv) > 1 and sys.argv[1] == "ui"
+_args = sys.argv[2:] if _UI_COMMAND else (sys.argv[1:] if _is_cli else [])
 _i = 0
 while _i<len(_args):
     _a=_args[_i]
@@ -2905,6 +2906,42 @@ async def rename_generator(new_name: Annotated[str, Field(description='New name 
     data = result.get("result") if isinstance(result, dict) else result
     return json.dumps(data, ensure_ascii=False, indent=2, default=str)
 
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def set_meta(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], title: Annotated[str, Field(description='Share/search title; empty keeps current')] = "", short_title: Annotated[str, Field(description='Short title; empty keeps current')] = "", description: Annotated[str, Field(description='Share/search description; empty keeps current')] = "", tags: Annotated[str, Field(description='Comma-separated tags; empty keeps current')] = "", image: Annotated[str, Field(description='Share image URL; empty keeps current')] = "", icon: Annotated[str, Field(description='Icon URL; empty keeps current')] = "") -> str:
+    """Set $meta metadata (title/shortTitle/description/tags/image/icon) in the workspace main.pjs, creating the $meta block if missing. Empty fields keep current values. Local edit only: push_all + save_live to publish, verify with generator_stats. Not dynamic_meta (runtime share overrides); not rename_generator (URL name)."""
+    try:
+        fields = {"title": title, "shortTitle": short_title, "description": description, "tags": tags, "image": image, "icon": icon}
+        fields = {k: v.strip() for k, v in fields.items() if v and v.strip()}
+        if not fields:
+            return _err("No fields given; pass at least one of title/short_title/description/tags/image/icon", name=name)
+        if any("\n" in v or "\r" in v for v in fields.values()):
+            return _err("Metadata values must be single-line", name=name)
+        if not WORKSPACE.exists(name):
+            await API.pull(name, WORKSPACE.root)
+        lines = WORKSPACE.read_model(name).splitlines()
+        start = next((i for i, l in enumerate(lines) if l.strip() == "$meta"), None)
+        if start is None:
+            block = ["$meta"] + [f"  {k} = {v}" for k, v in fields.items()] + [""]
+            lines = block + lines
+            changed = list(fields)
+        else:
+            end = start + 1
+            while end < len(lines) and (lines[end].startswith((" ", "\t")) or not lines[end].strip()):
+                end += 1
+            changed = []
+            for k, v in fields.items():
+                hit = next((i for i in range(start + 1, end) if re.match(rf"\s+{k}\s*=", lines[i])), None)
+                if hit is None:
+                    lines.insert(start + 1, f"  {k} = {v}")
+                    end += 1
+                else:
+                    lines[hit] = f"  {k} = {v}"
+                changed.append(k)
+        WORKSPACE.write_model(name, "\n".join(lines) + "\n")
+        return _ok(name=name, changed=changed, meta=fields, note="local workspace only; push_all + save_live to publish, verify with generator_stats")
+    except Exception as e:
+        return _err(str(e), name=name)
+
 @mcp.tool()
 async def set_generator_privacy(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", is_private: Annotated[bool, Field(description='True = private, False = public')] = True) -> str:
     """Set an owned generator public or private. Requires start first. Not audit_publish (checks only); verify with list_my_generators isPrivate."""
@@ -3516,9 +3553,9 @@ async def help_tools() -> str:
         "product": "perch — MCP control for Perchance generators",
         "profiles": {
             "read-only": "11 tools; browser-free, no eval, no remote writes. Local workspace cache updates are permitted only through pull/auto-pull. generator_screenshot is a documented local JPEG artifact-write exception.",
-            "core": "17 tools; read-only capabilities plus local workspace editing.",
-            "live": "46 tools; default profile, adds browser session, live editor, sync, and release workflows.",
-            "full": "110 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
+            "core": "18 tools; read-only capabilities plus local workspace editing.",
+            "live": "47 tools; default profile, adds browser session, live editor, sync, and release workflows.",
+            "full": "111 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
         },
         "read_source": "pull (include_src when needed) → inspect(operation=...) / outline / analyze_lists / grep_source / read_local / find_list",
         "inspection": "inspect(operation=..., args_json=...) consolidates browser-free analysis. Its operations do not auto-pull.",
@@ -3744,7 +3781,7 @@ TOOL_GROUPS = [
     ("UI automation", "eval_js snapshot shot batch generator_test generator_check click hover type_text press wait set_viewport"),
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
-    ("Sharing & meta", "upload_public upload_perchance delete_upload help_tools"),
+    ("Sharing & meta", "set_meta upload_public upload_perchance delete_upload help_tools"),
     ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),
 ]
 
@@ -3811,6 +3848,10 @@ def _doctor() -> int:
     return 0 if ok else 1
 
 def main() -> None:
+    if _UI_COMMAND:
+        from ui import serve
+        serve(WORKSPACE, _READ_ONLY, _CORE, _LIVE, TOOL_GROUPS)
+        return
     if "doctor" in sys.argv or "--doctor" in sys.argv:
         raise SystemExit(_doctor())
     if "--tools" in sys.argv:
