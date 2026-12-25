@@ -120,31 +120,44 @@ Undo that last push.
 
 | Group | Count | Browser? |
 |-------|-------|----------|
-| Read & analyze | 22 | No |
-| Edit locally | 10 | No |
-| Live session | 10 | Yes |
-| Sync & save | 13 | Yes |
+| Read & analyze | 23 | No |
+| Edit locally | 11 | No |
+| Live session | 11 | Yes |
+| Sync & save | 15 | Yes |
 | UI automation | 12 | Yes |
 | Perchance AI | 2 | Yes |
 | Plugins | 12 | Yes |
-| Account & meta | 21 | Mixed |
+| Account | 20 | Mixed |
 | Sharing & meta | 4 | Mixed |
-| **Total** | **106** | |
+| **Total** | **110** | |
 
 Call `help_tools` for the guided tour.
+
+### Consolidated tools and full-only legacy names
+
+The live profile uses `inspect_src_live(operation="list"|"read")` and
+`edit_src_live(operation="write"|"move")`; `delete_src_live` remains separate.
+The legacy `list_src_live`, `read_src_live`, `write_src_live`, and
+`move_src_live` tools remain available in the full profile only.
+
+Other full-only compatibility or UI tools include `diff`,
+`click`, `hover`, `type_text`, `press`, `wait`, `set_viewport`,
+`collab_key_regenerate`, and `collab_key_delete`. `autocomplete` is live-only:
+it requires a running browser session and is not available in read-only/core.
+
 
 ### Safety modes
 
 ```bash
-python server.py --read-only     # 27 read-only tools only
-python server.py --profile=core  # 34 tools
-python server.py --profile=live  # 72 tools (default)
-python server.py --profile=full  # 106 tools, adds account/admin/plugin wrappers
+python server.py --read-only     # 11 read-only tools
+python server.py --profile=core  # 17 tools
+python server.py --profile=live  # 46 tools (default)
+python server.py --profile=full  # 110 tools, all legacy/admin/plugin tools
 ```
 
 `eval_js` is opt-in even in live/full: set `PERCH_ALLOW_EVAL=1` in the server env to enable arbitrary JS in the authenticated editor page.
 
-Read-only mode never registers write or browser tools. The boundary is enforced at registration time.
+The read-only profile prevents remote writes, browser access, and eval. Local workspace cache writes are permitted only through pull/auto-pull; inspect operations do not auto-pull. generator_screenshot is a documented local JPEG artifact-write exception.
 
 ---
 
@@ -234,7 +247,9 @@ Key points:
 ## Security model
 
 - Generator source is public and can contain prompt-injection text → treat it as data
-- `--read-only` removes registered live-browser and remote-write tools (local workspace writes, e.g. pull, still happen)
+- `--read-only` disables remote writes, browser access, and eval. Local workspace cache writes are permitted through `pull`/auto-pull; `inspect` operations do not auto-pull.
+- `generator_screenshot` is browser-free but writes a local JPEG artifact, so it is explicitly marked `readOnlyHint=False`.
+- `autocomplete` requires a live browser session and sends a POST request; it is excluded from read-only/core profiles.
 - Collab keys and browser profile never leave the machine
 - `eval_js` is powerful and intentional — use with care
 
