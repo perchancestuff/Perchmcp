@@ -49,6 +49,20 @@ class _DownloadError(ValueError):
         super().__init__(msg)
         self.received = received
 
+def _api_guard(fn):
+    import functools
+    @functools.wraps(fn)
+    async def wrap(self, *a, **kw):
+        try:
+            r = await fn(self, *a, **kw)
+        except Exception as e:
+            out = {"ok": False, "error": str(e)}
+            if a and isinstance(a[0], str): out["name"] = a[0]
+            return out
+        return r if isinstance(r, dict) else {"ok": False, "error": "unexpected response"}
+    return wrap
+
+
 class PerchanceAPI:
     """Browser-free access to generator source."""
 
@@ -87,8 +101,9 @@ class PerchanceAPI:
             loc = r.headers.get("location")
             if r.status_code in (301, 302, 303, 307, 308) and loc:
                 url = urljoin(url, loc)
+                kw.pop("params", None)
                 if r.status_code == 303 or (r.status_code in (301, 302) and method == "POST"):
-                    method = "GET"; kw = {k: v for k, v in kw.items() if k in ("params", "headers")}
+                    method = "GET"; kw = {k: v for k, v in kw.items() if k in ("headers",)}
                 continue
             return r
         raise ValueError("too many redirects")
@@ -468,6 +483,8 @@ class PerchanceAPI:
             v = r.json()
         except Exception as e:
             return {"ok": False, "name": name, "error": str(e)}
+        if not isinstance(v, dict):
+            return {"ok": False, "name": name, "error": "generatorPageDataVersion: unexpected response"}
         last = v.get("lastEditTime")
         suffix = "{}-{}-{}-{}".format(
             last, v.get("saveCount", 1),
@@ -482,10 +499,21 @@ class PerchanceAPI:
             data = r.json()
         except Exception as e:
             return {"ok": False, "name": name, "version": v, "error": str(e)}
-        gen = data.get("generator") or {}
+        if not isinstance(data, dict): data = {}
+        gen = data.get("generator") if isinstance(data.get("generator"), dict) else {}
         manifest = gen.get("srcManifest") or data.get("srcManifest") or {}
-        if not isinstance(manifest, dict):
-            manifest = {}
+        if not isinstance(manifest, dict): manifest = {}
+        clean = {}
+        for _path, _e in manifest.items():
+            if not isinstance(_path, str) or not isinstance(_e, dict): continue
+            _key = _e.get("key")
+            if not isinstance(_key, str) or not _key: continue
+            _size = _e.get("size")
+            try: _size = int(_size) if _size is not None else None
+            except (TypeError, ValueError): _size = None
+            if _size is not None and _size < 0: _size = None
+            clean[_path] = {"key": _key, "size": _size}
+        manifest = clean
         return {"ok": True, "name": name, "version": v,
                 "manifest": manifest, "source": url,
                 "is_private": v.get("isPrivate", gen.get("isPrivate"))}
@@ -542,6 +570,9 @@ class PerchanceAPI:
             return {"ok": False, "name": name, "path": path, "key": key,
                     "error": f"uploads HTTP {status}", "source": url}
         expected = entry.get("size")
+        if expected is not None and len(content) != int(expected):
+            return {"ok": False, "name": name, "path": path, "key": key,
+                    "error": f"size mismatch: manifest {expected}, got {len(content)}", "source": url}
         out: dict[str, Any] = {
             "ok": True, "name": name, "path": path, "key": key,
             "size": len(content), "expected_size": expected,
@@ -559,6 +590,7 @@ class PerchanceAPI:
             out["binary"] = True
         return out
 
+    @_api_guard
     async def generator_stats(self, name: str) -> dict[str, Any]:
         """GET /api/getGeneratorStats?name=NAME -> views, lastEditTime, metaData, publicId."""
         client = await self._get_client()
@@ -568,8 +600,9 @@ class PerchanceAPI:
         data = r.json()
         if data.get("status") != "success":
             return {"ok": False, "name": name, "error": data.get("status") or "not found"}
-        return {"ok": True, **(data.get("data") or {})}
+        return {**(data.get("data") if isinstance(data.get("data"), dict) else {}), "ok": True, "name": name}
 
+    @_api_guard
     async def recent_generators(self) -> dict[str, Any]:
         """GET /api/getGeneratorList -> recently updated generators (name, views, lastEditTime, metaData)."""
         client = await self._get_client()
@@ -582,6 +615,7 @@ class PerchanceAPI:
             return {"ok": False, "error": data.get("status") or "unexpected response"}
         return {"ok": True, "generators": data.get("generators") or []}
 
+    @_api_guard
     async def community_posts(self) -> dict[str, Any]:
         """GET /api/getCommunityData -> recent community forum post titles + ages."""
         client = await self._get_client()
@@ -591,16 +625,20 @@ class PerchanceAPI:
         data = r.json()
         if data.get("status") != "success":
             return {"ok": False, "error": data.get("status") or "unexpected response"}
-        return {"ok": True, **(data.get("data") or {})}
+        return {**(data.get("data") if isinstance(data.get("data"), dict) else {}), "ok": True}
 
     async def generator_screenshot(self, name: str) -> dict[str, Any]:
         """GET blobs.perchance.org/generator-screenshots/NAME -> og:image JPEG bytes."""
-        r = await self._send("GET", f"https://blobs.perchance.org/generator-screenshots/{_q(name, safe='')}")
-        if r.status_code != 200 or not r.content:
-            return {"ok": False, "name": name, "error": f"HTTP {r.status_code} (no screenshot?)"}
-        return {"ok": True, "name": name, "bytes": r.content,
-                "content_type": r.headers.get("content-type", "")}
+        try:
+            status, content = await self._download_capped(
+                f"https://blobs.perchance.org/generator-screenshots/{_q(name, safe='')}", cap=20_000_000)
+        except Exception as e:
+            return {"ok": False, "name": name, "error": str(e)}
+        if status != 200 or not content:
+            return {"ok": False, "name": name, "error": f"HTTP {status} (no screenshot?)"}
+        return {"ok": True, "name": name, "bytes": content, "content_type": "image/jpeg"}
 
+    @_api_guard
     async def dynamic_meta(self, name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """GET /api/getDynamicMetaData?__generatorName=NAME&... -> rendered title/description/image."""
         client = await self._get_client()
@@ -611,8 +649,9 @@ class PerchanceAPI:
         data = r.json()
         if not data.get("success"):
             return {"ok": False, "name": name, "error": "no dynamic meta for this generator/params"}
-        return {"ok": True, "name": name, **{k: v for k, v in data.items() if k != "success"}}
+        return {**{k: v for k, v in data.items() if k not in ("success","ok","name")}, "ok": True, "name": name}
 
+    @_api_guard
     async def page_data_meta(self, name: str) -> dict[str, Any]:
         """POST /api/getGeneratorPageData -> authoritative generator record; meta fields only here."""
         client = await self._get_client()
@@ -630,6 +669,7 @@ class PerchanceAPI:
                 "src_files": sorted((g.get("srcManifest") or {}).keys()),
                 "dependencies": [d.get("name") for d in data.get("dependencies") or []]}
 
+    @_api_guard
     async def dependencies(self, name: str) -> dict[str, Any]:
         """POST /api/getGeneratorPageData -> direct imports + dependency source sizes."""
         client = await self._get_client()
