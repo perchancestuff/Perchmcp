@@ -141,7 +141,7 @@ def _json_file(path: Path) -> dict:
     return {}
 
 
-def create_server(workspace, profiles: dict, token: str):
+def create_server(workspace, profiles: dict, token: str, port: int = 8765):
     root = Path(workspace.root).resolve()
 
     class Handler(BaseHTTPRequestHandler):
@@ -151,8 +151,12 @@ def create_server(workspace, profiles: dict, token: str):
             pass
 
         def _authorized(self):
-            host = urlsplit("//" + self.headers.get("Host", "")).hostname
-            port = urlsplit("//" + self.headers.get("Host", "")).port
+            try:
+                parts = urlsplit("//" + self.headers.get("Host", ""))
+                host, port = parts.hostname, parts.port
+            except ValueError:
+                self.send_error(403)
+                return False
             if host not in ("127.0.0.1", "localhost"):
                 self.send_error(403)
                 return False
@@ -160,7 +164,7 @@ def create_server(workspace, profiles: dict, token: str):
                 self.send_error(403)
                 return False
             query = parse_qs(urlsplit(self.path).query)
-            if not secrets.compare_digest(query.get("t", [""])[0], token):
+            if not secrets.compare_digest(query.get("t", [""])[0].encode(), token.encode()):
                 self.send_error(403)
                 return False
             return True
@@ -171,8 +175,14 @@ def create_server(workspace, profiles: dict, token: str):
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def do_GET(self):
             if not self._authorized():
@@ -205,9 +215,11 @@ def create_server(workspace, profiles: dict, token: str):
             self.send_error(404)
 
         def do_POST(self):
-            self.send_error(405)
+            if self._authorized():
+                self.send_error(405)
+        do_PUT = do_DELETE = do_PATCH = do_POST
 
-    return ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
 def serve(workspace, read_only, core, live, tool_groups):
@@ -225,8 +237,11 @@ def serve(workspace, read_only, core, live, tool_groups):
     if all_tools:
         profiles["full"] = all_tools
     token = secrets.token_urlsafe(24)
-    server = create_server(workspace, profiles, token)
-    print(f"Perch UI: http://127.0.0.1:8765/?t={token}", flush=True)
+    try:
+        server = create_server(workspace, profiles, token)
+    except OSError:
+        server = create_server(workspace, profiles, token, port=0)
+    print(f"Perch UI: http://127.0.0.1:{server.server_port}/?t={token}", flush=True)
     print("Read-only server. Press Ctrl+C to stop.", flush=True)
     try:
         server.serve_forever()
