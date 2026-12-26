@@ -12,7 +12,7 @@ for node in tree.body:
         continue
     args = []
     defaults = [None] * (len(node.args.args) - len(node.args.defaults)) + node.args.defaults
-    for a, d in zip(node.args.args, defaults):
+    for a, d in zip(node.args.args, defaults, strict=False):
         t = ast.unparse(a.annotation) if a.annotation else ""
         s = a.arg + (f": {t}" if t else "")
         if d is not None:

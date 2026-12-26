@@ -42,13 +42,13 @@ class Workspace:
         return d
 
     def model_path(self, name: str) -> Path:
-        return self.gen_dir(name) / "main.pjs"
+        return self.path_for(name) / "main.pjs"
 
     def output_path(self, name: str) -> Path:
-        return self.gen_dir(name) / "index.html"
+        return self.path_for(name) / "index.html"
 
     def meta_path(self, name: str) -> Path:
-        return self.gen_dir(name) / "meta.json"
+        return self.path_for(name) / "meta.json"
 
     def read_model(self, name: str) -> str:
         p = self.model_path(name)
@@ -63,6 +63,7 @@ class Workspace:
         return p.read_text(encoding="utf-8")
 
     def write_model(self, name: str, content: str) -> dict[str, Any]:
+        self.gen_dir(name)
         p = self.model_path(name)
         p.write_text(content, encoding="utf-8", newline="")
         self._touch_meta(name, "model")
@@ -74,6 +75,7 @@ class Workspace:
         }
 
     def write_output(self, name: str, content: str) -> dict[str, Any]:
+        self.gen_dir(name)
         p = self.output_path(name)
         p.write_text(content, encoding="utf-8", newline="")
         self._touch_meta(name, "output")
@@ -104,7 +106,7 @@ class Workspace:
         return self.model_path(name).exists() or self.output_path(name).exists()
 
     def status(self, name: str) -> dict[str, Any]:
-        info: dict[str, Any] = {"name": name, "workspace": str(self.gen_dir(name))}
+        info: dict[str, Any] = {"name": name, "workspace": str(self.path_for(name))}
         for label, path in (
             ("model", self.model_path(name)),
             ("output", self.output_path(name)),
@@ -120,7 +122,7 @@ class Workspace:
                 }
             else:
                 info[label] = None
-        src_dir = self.gen_dir(name) / "src"
+        src_dir = self.path_for(name) / "src"
         src_files = {}
         if src_dir.is_dir():
             for f in sorted(src_dir.rglob("*")):

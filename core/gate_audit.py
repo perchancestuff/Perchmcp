@@ -32,7 +32,9 @@ def audit(model: str, html: str, imported: dict[str, str] | None = None) -> dict
 
     imports = re.findall(r"\{import:([\w-]+)\}", model)
     gate_imports = [i for i in imports if _GATE_WORD.search(i)]
-    inline = bool(re.search(r"18\+|18 years|age gate", html, re.I))
+    inline = bool(re.search(r"age gate", html, re.I)) or (
+        bool(re.search(r"18\+|18 years", html, re.I))
+        and bool(re.search(r"<button|checkbox|disabled|localstorage", html, re.I)))
     checks.append(_check("gate_present", bool(gate_imports or inline),
                          f"gate import(s): {', '.join(gate_imports)}" if gate_imports else
                          "inline gate markup" if inline else "no gate import or inline gate found"))

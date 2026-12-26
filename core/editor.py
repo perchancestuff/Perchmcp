@@ -239,6 +239,8 @@ class LiveEditor:
             text = live["content"]
             source = live.get("source", "live")
 
+        if not old:
+            return {"ok": False, "error": "old_string is empty", "source": source}
         if old not in text:
             return {
                 "ok": False,
@@ -248,6 +250,8 @@ class LiveEditor:
             }
 
         count = text.count(old)
+        if count > 1 and not replace_all:
+            return {"ok": False, "error": f"old_string matches {count} times; pass replace_all=true or add context", "source": source, "count": count}
         if replace_all:
             updated = text.replace(old, new)
         else:

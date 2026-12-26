@@ -34,8 +34,8 @@ class PerchanceDSL:
     """Parse and analyze Perchance list source (main.pjs)."""
 
     LIST_NAME = re.compile(r"^([a-zA-Z_$][\w$]*)\s*(?://.*)?$")
-    WEIGHT_CARET = re.compile(r"\^([\d.]+)\s*$")
-    WEIGHT_STAR = re.compile(r"\*\s*([\d.]+)\s*$")
+    WEIGHT_CARET = re.compile(r"\^(\d+(?:\.\d+)?|\.\d+)\s*$")
+    WEIGHT_STAR = re.compile(r"\*\s*(\d+(?:\.\d+)?|\.\d+)\s*$")
     IMPORT_RE = re.compile(
         r"\{import:([a-zA-Z0-9_-]+)\}|import\s*[:=]\s*\{?([a-zA-Z0-9_-]+)\}?",
         re.I,
@@ -157,7 +157,7 @@ class PerchanceDSL:
 
         refs: dict[str, list[int]] = {}
         for node in lists_list:
-            for item, line_no in zip(node.items, node.item_lines):
+            for item, line_no in zip(node.items, node.item_lines, strict=False):
                 for br in self.BRACKET_EXPR.finditer(item):
                     expr = br.group(1).split(".")[0].split("(")[0].strip()
                     if expr and re.match(r"^[a-zA-Z_$]", expr):
@@ -214,7 +214,7 @@ class PerchanceDSL:
                         "weight": w,
                         "raw": text if w is None else f"{text}^{w}",
                     }
-                    for text, ln, w in zip(node.items, node.item_lines, node.weights)
+                    for text, ln, w in zip(node.items, node.item_lines, node.weights, strict=False)
                 ]
                 end_line = items[-1]["line"] if items else node.line
                 return {
@@ -239,6 +239,8 @@ class PerchanceDSL:
         index: int | None = None,
     ) -> dict[str, Any]:
         """Structured edit of a list. Returns new full source."""
+        if weight is not None and weight < 0:
+            return {"ok": False, "error": "weight must be >= 0"}
         info = self.find_list(source, list_name)
         if not info.get("ok"):
             return info
@@ -246,9 +248,20 @@ class PerchanceDSL:
         raw_lines = source.splitlines()
         ends_with_nl = source.endswith("\n")
 
+        def indent_of(line_no):
+            raw = raw_lines[line_no - 1]
+            return raw[:len(raw) - len(raw.lstrip())]
+
         if add_item is not None:
-            item_line = add_item if weight is None else f"{add_item}^{weight}"
-            insert_at = info["end_line"]  # after last item (1-based) → index in 0-based splice
+            items = info["items"]
+            indent = indent_of(items[-1]["line"]) if items else "  "
+            if index is not None:
+                if index < 0 or index > len(items):
+                    return {"ok": False, "error": f"index {index} out of range (0..{len(items)})"}
+                insert_at = items[index]["line"] - 1 if index < len(items) else info["end_line"]
+            else:
+                insert_at = info["end_line"]  # after last item (1-based) → index in 0-based splice
+            item_line = indent + (add_item if weight is None else f"{add_item}^{weight}")
             new_lines = raw_lines[:insert_at] + [item_line] + raw_lines[insert_at:]
             return {
                 "ok": True,
@@ -262,7 +275,7 @@ class PerchanceDSL:
             for it in info["items"]:
                 if it["text"] == old_text or it.get("raw") == old_text:
                     idx = it["line"] - 1
-                    replacement = new_text if weight is None else f"{new_text}^{weight}"
+                    replacement = indent_of(it["line"]) + (new_text if weight is None else f"{new_text}^{weight}")
                     raw_lines[idx] = replacement
                     return {
                         "ok": True,
@@ -285,7 +298,7 @@ class PerchanceDSL:
                 }
             it = info["items"][index]
             idx = it["line"] - 1
-            replacement = new_text if weight is None else f"{new_text}^{weight}"
+            replacement = indent_of(it["line"]) + (new_text if weight is None else f"{new_text}^{weight}")
             raw_lines[idx] = replacement
             return {
                 "ok": True,
@@ -296,9 +309,23 @@ class PerchanceDSL:
                 "new_source": "\n".join(raw_lines) + ("\n" if ends_with_nl else ""),
             }
 
+        if old_text is not None or index is not None:
+            if index is not None:
+                if index < 0 or index >= len(info["items"]):
+                    return {"ok": False, "error": f"index {index} out of range (0..{len(info['items'])-1})"}
+                it = info["items"][index]
+            else:
+                it = next((i for i in info["items"] if i["text"] == old_text or i.get("raw") == old_text), None)
+                if it is None:
+                    return {"ok": False, "error": f"Item matching '{old_text}' not found in list '{list_name}'",
+                            "available": [i["text"] for i in info["items"][:20]]}
+            del raw_lines[it["line"] - 1]
+            return {"ok": True, "action": "remove_item", "list": list_name, "line": it["line"],
+                    "removed": it["text"],
+                    "new_source": "\n".join(raw_lines) + ("\n" if ends_with_nl else "")}
         return {
             "ok": False,
-            "error": "Provide add_item, or (old_text + new_text), or (index + new_text)",
+            "error": "Provide add_item, or (old_text + new_text), or (index + new_text), or old_text/index alone to remove",
         }
 
     def grep(
@@ -316,16 +343,20 @@ class PerchanceDSL:
         except re.error as e:
             return {"ok": False, "error": f"Invalid regex: {e}"}
 
+        if max_matches < 1:
+            return {"ok": False, "error": "max_matches must be >= 1"}
         matches = []
+        truncated = False
         for i, line in enumerate(source.splitlines(), start=1):
             if rx.search(line):
-                matches.append({"line": i, "text": line[:500]})
                 if len(matches) >= max_matches:
+                    truncated = True
                     break
+                matches.append({"line": i, "text": line[:500]})
         return {
             "ok": True,
             "pattern": pattern,
             "match_count": len(matches),
             "matches": matches,
-            "truncated": len(matches) >= max_matches,
+            "truncated": truncated,
         }

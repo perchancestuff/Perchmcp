@@ -22,7 +22,7 @@ def audit(model: str, html: str, imported: dict[str, str] | None = None) -> dict
     secrets = bool(re.search(r"(api[_-]?key|secret|password)\s*[:=]\s*['\"][^'\"]{8,}", model + html, re.I))
     add("no_secrets", not secrets, "no hardcoded secret pattern" if not secrets else "possible hardcoded secret; generators are public")
     gate = gate_audit(model, html, imported)
-    adult = bool(re.search(r"\b(18\+|nsfw|adult)\b", model + html, re.I))
+    adult = bool(re.search(r"18\+|\b(?:nsfw|adult)\b", model + html, re.I))
     gate_ok = [c for c in gate["checks"] if c["id"] == "gate_present"][0]["status"] == "pass"
     add("gate_if_adult", gate_ok or not adult,
         "adult signals with gate present" if adult and gate_ok else

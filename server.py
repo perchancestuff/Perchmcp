@@ -37,7 +37,7 @@ except ModuleNotFoundError:
         raise SystemExit(
             "perch: 'mcp' not found in this Python (" + sys.executable + ").\n"
             "Run with the venv Python, e.g. ~/perch/.venv/bin/python server.py\n"
-            "Install deps there: pip install -r requirements.txt")
+            "Install deps there: pip install -r requirements.txt") from None
 
 from core.api import PerchanceAPI
 from core.browser import BrowserSession
@@ -252,6 +252,8 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
                 try: baseline = json.loads(baseline_path.read_text()).get("files", {})
                 except Exception: baseline = {}
             remote = await API.fetch_generator(name)
+            if not remote.get("ok"):
+                return _err(remote.get("lists_error") or remote.get("html_error") or "fetch failed", name=name)
             remote_hashes = {
                 "main.pjs": hashlib.sha256((remote.get("modelText") or "").encode()).hexdigest(),
                 "index.html": hashlib.sha256((remote.get("outputTemplate") or "").encode()).hexdigest(),
@@ -259,7 +261,9 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
             conflicts = []
             for rel, rhash in remote_hashes.items():
                 f = gen / rel
-                if not f.is_file(): continue
+                if not f.is_file():
+                    if baseline.get(rel): local_changed.append(rel+' (missing)')
+                    continue
                 lhash = hashlib.sha256(f.read_bytes()).hexdigest()
                 if lhash != rhash and baseline.get(rel) != lhash:
                     conflicts.append({"file": rel, "local_sha256": lhash[:16],
@@ -386,6 +390,8 @@ async def read_local(
 ) -> str:
     """Read a local generator pane or arbitrary workspace file. Read-only."""
     try:
+        if limit < 1:
+            return _err("limit must be >= 1")
         if scope == "pane":
             text = WORKSPACE.read_pane(name, pane)
             lines = text.splitlines()
@@ -436,7 +442,7 @@ async def outline(name: Annotated[str, Field(description='Generator name, the <n
         if not WORKSPACE.exists(name):
             await API.pull(name, WORKSPACE.root)
         text = WORKSPACE.read_pane(name, pane)
-        if pane in ("model", "main", "lists", "main.pjs"):
+        if pane.lower() in ("model", "main", "lists", "main.pjs"):
             data = DSL.outline(text, limit=limit)
         else:
             data = {
@@ -518,10 +524,16 @@ async def fork_generator(source: Annotated[str, Field(description='Existing gene
         if not remote.get("ok"):
             return _err(f"Could not fetch '{source}'")
         d = WORKSPACE.gen_dir(target)
+        if overwrite:
+            import shutil as _sh
+            _sh.rmtree(d / "src", ignore_errors=True)
+            for _stale in (".perch-baseline.json", ".perch-src-keys.json"):
+                (d / _stale).unlink(missing_ok=True)
         (d / "main.pjs").write_text(remote.get("modelText") or "", encoding="utf-8", newline="")
         (d / "index.html").write_text(remote.get("outputTemplate") or "", encoding="utf-8", newline="")
+        src = await API._pull_src(source, d)
         exists_remote = bool((await API.fetch_generator(target)).get("ok"))
-        return _ok(source=source, target=target, target_exists_remote=exists_remote,
+        return _ok(source=source, target=target, target_exists_remote=exists_remote, src=src,
                    note=("Target exists remotely: start(target) then push_all(target, dry_run=false)."
                          if exists_remote else
                          f"Create perchance.org/{target} in the browser once, then start + push_all."))
@@ -595,6 +607,7 @@ async def edit_list(
       - add_item: append an item (optional weight)
       - old_text + new_text: replace matching item
       - index + new_text: replace by 0-based item index
+    - old_text alone, or index alone: remove that item
     Writes local workspace; set apply_live=True to also push to open editor session.
      Semantic list operation (add/remove/replace items). Not patch_local, which is exact raw-text replacement."""
     try:
@@ -648,9 +661,13 @@ async def patch_local(
         if not WORKSPACE.exists(name):
             return _err("No local copy. Run pull first.", name=name)
         text = WORKSPACE.read_pane(name, pane)
+        if not old_string:
+            return _err("old_string is empty", pane=pane)
         if old_string not in text:
             return _err("old_string not found", pane=pane, hint="Use grep_source first")
         count = text.count(old_string)
+        if count > 1 and not replace_all:
+            return _err(f"old_string matches {count} times; pass replace_all=true or add context", pane=pane, count=count)
         updated = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
         WORKSPACE.write_pane(name, pane, updated)
         out: dict[str, Any] = {
@@ -691,6 +708,7 @@ async def write_local(
                     fp = WORKSPACE.output_path(name)
                 else:
                     return _err(f"Unknown pane '{pane}'. Use 'model' or 'output'.")
+                fp.parent.mkdir(parents=True, exist_ok=True)
                 fp.write_bytes(raw)
                 result = {
                     "ok": True, "name": name, "pane": pane,
@@ -990,6 +1008,8 @@ async def move_src(name: Annotated[str, Field(description='Generator name, the <
     try:
         src = _safe_gen_path(name, f"src/{old_path}")
         dst = _safe_gen_path(name, f"src/{new_path}")
+        if src == dst:
+            return _err("old_path and new_path are the same")
         if not src.is_file():
             return _err(f"no such src file: {old_path}")
         if dst.exists() and not overwrite:
@@ -1180,6 +1200,7 @@ async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=No
         for _path in changed+apply_deletes:
             _got=await API.fetch_src_file(name,_path)
             if not _got.get("ok"): return _err(f"could not snapshot remote src/{_path}; refusing to overwrite", plan=plan)
+            if _path.startswith("/") or ".." in _path.split("/"): return _err(f"unsafe remote src path, refusing snapshot: {_path}", plan=plan)
             _dest=_snap/_path; _dest.parent.mkdir(parents=True,exist_ok=True)
             _dest.write_bytes(base64.b64decode(_got["content_b64"]) if _got.get("binary") else (_got.get("content") or "").encode())
     results: dict[str, Any] = {}
@@ -1715,6 +1736,14 @@ def _validate_batch(steps: Any) -> list[str]:
             if key in step and (not isinstance(step[key], typ)
                                 or isinstance(step[key], bool) and typ is int):
                 errors.append(f"step {i} ({action}): {key!r} must be {typ.__name__}")
+        if "continue_on_error" in step and not isinstance(step["continue_on_error"], bool):
+            errors.append(f"step {i} ({action}): 'continue_on_error' must be bool")
+        for _k in ("nth", "ms", "timeout", "limit", "offset", "max_matches"):
+            if isinstance(step.get(_k), int) and not isinstance(step.get(_k), bool) and step[_k] < 0:
+                errors.append(f"step {i} ({action}): {_k!r} must be >= 0")
+        for _k in ("width", "height"):
+            if isinstance(step.get(_k), int) and not isinstance(step.get(_k), bool) and step[_k] < 1:
+                errors.append(f"step {i} ({action}): {_k!r} must be >= 1")
         unknown = set(step) - set(required) - set(optional) - {"action", "continue_on_error"}
         if unknown:
             errors.append(f"step {i} ({action}): unknown keys {sorted(unknown)}")
@@ -1845,6 +1874,8 @@ async def generate_image(prompt: Annotated[str, Field(description='Image generat
     .perchance-workspace/<name>/generated/ and returns path + sha256;
     the dataUrl itself is not returned (too large).
     """
+    if filename and (Path(filename).name != filename or filename in (".", "..")):
+        return _err("filename must be a plain file name")
     if not SESSION.running:
         return _err("No live session. Call start on a generator that "
                     "imports text-to-image-plugin first.")
@@ -1872,8 +1903,6 @@ async def generate_image(prompt: Annotated[str, Field(description='Image generat
     out_dir = _gen_dir(name) / "generated"
     out_dir.mkdir(parents=True, exist_ok=True)
     fname = filename or f"img_{int(time.time())}.png"
-    if Path(fname).name != fname:
-        return _err("filename must be a plain file name")
     out = out_dir / fname
     out.write_bytes(raw)
     return _ok(path=str(out), bytes=len(raw),
@@ -2135,7 +2164,7 @@ async def editable_get(name: Annotated[str, Field(description='Generator name, t
       const up = (typeof root !== 'undefined') ? root.upload : undefined;
       if (!up || !up.editable) return {{ok:false, error:'root.upload.editable missing'}};
       const url = 'https://editable.uploads.dev/file/'
-        + window.generatorName + '/' + {json.dumps(name)}
+        + encodeURIComponent(window.generatorName) + '/' + encodeURIComponent({json.dumps(name)})
         + '?v=' + Date.now();
       const resp = await fetch(url);
       const text = resp.status === 404 ? null : await resp.text();
@@ -2239,7 +2268,7 @@ async def generator_screenshot(name: Annotated[str, Field(description='Generator
         if not data.get("ok"):
             return _err(data.get("error") or "no screenshot", name=name)
         raw = data["bytes"]
-        dest = Path(path) if path else WORKSPACE.root / name / "screenshot.jpg"
+        dest = _safe_upload_path(path) if path else _gen_dir(name) / "screenshot.jpg"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(raw)
         return _ok(name=name, path=str(dest), bytes=len(raw),
@@ -2972,9 +3001,10 @@ async def generator_folders(map_json: Annotated[str, Field(description='Empty = 
         if err: return err
         return json.dumps({"ok": data.get("status") == "success",
             "generatorFolderMap": data.get("generatorFolderMap")}, ensure_ascii=False, indent=2)
-    try: json.loads(map_json)
+    try:
+        if not isinstance(json.loads(map_json),dict): return _err("map_json must be a JSON object")
     except Exception as e: return _err(f"map_json is not valid JSON: {e}")
-    data, err = await _account_call("/api/saveUserGeneratorFolderMap", f"{{generatorFolderMap:{json.dumps(map_json)}}}")
+    data, err = await _account_call("/api/saveUserGeneratorFolderMap", f"{{generatorFolderMap:{json.dumps(json.loads(map_json))}}}")
     if err: return err
     return json.dumps({"ok": data.get("status") == "success", "response": data}, ensure_ascii=False, indent=2)
 
@@ -3081,7 +3111,10 @@ async def download_generator(name: Annotated[str, Field(description='Generator n
         return _err(f"download failed: {e}", name=name, url=url)
     ext = ".zip" if "zip" in ctype else ".html" if "html" in ctype else ".json" if "json" in ctype else ".bin"
     m = re.search(r'filename="?([^";]+)', disp or "")
-    out = Path(path) if path else WORKSPACE.root / name / (m.group(1) if m else f"{name}-download{ext}")
+    try:
+        out = _safe_upload_path(path) if path else _gen_dir(name) / (Path(m.group(1)).name if m else f"{name}-download{ext}")
+    except ValueError as e:
+        return _err(str(e), name=name)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(blob)
     return _ok(name=name, path=str(out), bytes=len(blob), content_type=ctype,
@@ -3114,7 +3147,7 @@ async def collab_key(name: Annotated[str, Field(description='Generator name; emp
         try:
             blob = await asyncio.to_thread(lambda: urllib.request.urlopen(
                 urllib.request.Request(url, headers={"User-Agent": "perch-mcp"}), timeout=30).read())
-            return json.dumps({"ok": True, "generator": gen, "response": _strip_collab(json.loads(blob))}, ensure_ascii=False, indent=2)
+            _r=_strip_collab(json.loads(blob)); return json.dumps({"ok": not (isinstance(_r,dict) and (_r.get("status") not in (None,"success") or _r.get("valid") is False or _r.get("ok") is False)), "generator": gen, "response": _r}, ensure_ascii=False, indent=2)
         except Exception as e:
             return _err("validate failed: " + str(e).replace(validate_key, "<redacted>"), generator=gen)
     data, err = await _account_call("/api/getCollabEditKey",
@@ -3291,13 +3324,15 @@ async def server_state_backup(name: Annotated[str, Field(description='Generator 
         return _err("malformed state body", generator=gen, bytes=len(body))
     state = bytearray(total); pos = len(magic); stored = 0
     while pos < len(body):
+        if pos+12 > len(body): return _err('truncated extent header', generator=gen)
         off, ln = struct.unpack_from("<QI", body, pos); pos += 12
         if off + ln > total or pos + ln > len(body):
             return _err("bad extent in state body", generator=gen)
         state[off:off+ln] = body[pos:pos+ln]; pos += ln; stored += ln
     digest = hashlib.sha256(bytes(state)).hexdigest()
     trimmed = bytes(state).rstrip(b"\x00")
-    out_path = path or f"{gen}-server-state.bin"
+    if digest != sha: return _err("state sha256 mismatch; not writing backup", generator=gen, sha256=sha, computed=digest)
+    out_path = _safe_upload_path(path) if path else Path(f"{gen}-server-state.bin")
     Path(out_path).write_bytes(trimmed)
     Path(str(out_path)+".json").write_text(json.dumps(
         {"generator":gen,"stateBytes":total,"fileBytes":len(trimmed),"sha256":sha}))
@@ -3356,7 +3391,7 @@ async def server_state_restore(path: Annotated[str, Field(description='Local bac
     data = b"".join(parts); E = len(data)
     rid = secrets.token_hex(16)
     async def post(op, line2, chunk):
-        for attempt in range(10):
+        for _attempt in range(10):
             gdata, gerr = await _account_call("/api/serverPluginStateGrant",
                 f"{{generatorName:{json.dumps(gen)}, purpose:'upload', length:{L}, sha256:{json.dumps(file_sha)}}}")
             if gerr: return {"status": 0, "word": gerr, "headers": {}}
@@ -3396,7 +3431,9 @@ async def server_state_restore(path: Annotated[str, Field(description='Local bac
         chunk = data[offset:offset + 1048576]
         a = await post("part", f"{L} {file_sha} {rid} {E} {offset}", chunk)
         if a["status"] == 409 and a["word"] == "offset":
-            offset = held(a); continue
+            _h=held(a)
+            if _h is None or _h==offset: return _err("part offset conflict not progressing", generator=gen, restoreId=rid)
+            offset=_h; continue
         if not (a["status"] == 200 and a["word"] == "stored"):
             return _err(f"part at {offset} failed HTTP {a['status']}: {a['word']}", generator=gen, restoreId=rid, backup=backup_info, headers=a.get("headers"))
         new_offset = held(a)

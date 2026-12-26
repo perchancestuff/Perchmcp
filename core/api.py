@@ -30,6 +30,7 @@ Stable public endpoints (documented in platform plugins):
 from __future__ import annotations
 
 import hashlib
+from urllib.parse import quote as _q
 from pathlib import Path
 from typing import Any
 
@@ -134,7 +135,7 @@ class PerchanceAPI:
 
         # Primary: official stable endpoint used by dynamic-import-plugin
         primary_error = None
-        url = f"{BASE}/api/getGeneratorsAndDependencies?generatorNames={name}"
+        url = f"{BASE}/api/getGeneratorsAndDependencies?generatorNames={_q(name, safe='')}"
         try:
             r = await self._send("GET", url)
             if r.status_code == 200:
@@ -161,7 +162,7 @@ class PerchanceAPI:
             primary_error = str(e)
 
         # Fallback: plain-text lists download
-        url2 = f"{BASE}/api/downloadGenerator?generatorName={name}&listsOnly=true"
+        url2 = f"{BASE}/api/downloadGenerator?generatorName={_q(name, safe='')}&listsOnly=true"
         try:
             r2 = await self._send("GET", url2)
             if r2.status_code == 200 and r2.text.strip():
@@ -184,7 +185,7 @@ class PerchanceAPI:
     async def fetch_html(self, name: str) -> dict[str, Any]:
         """Fetch HTML panel (index.html / outputTemplate) via getGeneratorHtml."""
         client = await self._get_client()
-        url = f"{BASE}/api/getGeneratorHtml?generatorName={name}"
+        url = f"{BASE}/api/getGeneratorHtml?generatorName={_q(name, safe='')}"
         try:
             r = await self._send("GET", url)
             if r.status_code == 200:
@@ -384,7 +385,7 @@ class PerchanceAPI:
                 budget[0] += reserve
                 try:
                     status, content = await self._download_capped(
-                        f"https://user.uploads.dev/file/{key}", cap=reserve)
+                        f"https://user.uploads.dev/file/{_q(key, safe='')}", cap=reserve)
                     if status != 200:
                         budget[0] -= reserve
                         return path, None, f"uploads HTTP {status}"
@@ -460,7 +461,7 @@ class PerchanceAPI:
         """
         client = await self._get_client()
         try:
-            r = await self._send("GET", f"{BASE}/api/generatorPageDataVersion/{name}")
+            r = await self._send("GET", f"{BASE}/api/generatorPageDataVersion/{_q(name, safe='')}")
             if r.status_code != 200:
                 return {"ok": False, "name": name,
                         "error": f"generatorPageDataVersion HTTP {r.status_code}"}
@@ -471,7 +472,7 @@ class PerchanceAPI:
         suffix = "{}-{}-{}-{}".format(
             last, v.get("saveCount", 1),
             v.get("editorPayloadRevision", 2), v.get("schema", 2))
-        url = f"{BASE}/api/generatorPageData/{name}/{suffix}"
+        url = f"{BASE}/api/generatorPageData/{_q(name, safe='')}/{_q(suffix, safe='')}"
         try:
             r = await self._send("GET", url)
             if r.status_code != 200:
@@ -531,7 +532,7 @@ class PerchanceAPI:
         key = entry["key"]
         if "/" in str(key) or ".." in str(key) or chr(92) in str(key):
             return {"ok": False, "name": name, "path": path, "error": "unsafe key in manifest"}
-        url = f"https://user.uploads.dev/file/{key}"
+        url = f"https://user.uploads.dev/file/{_q(key, safe='')}"
         client = await self._get_client()
         try:
             status, content = await self._download_capped(url)
@@ -594,7 +595,7 @@ class PerchanceAPI:
 
     async def generator_screenshot(self, name: str) -> dict[str, Any]:
         """GET blobs.perchance.org/generator-screenshots/NAME -> og:image JPEG bytes."""
-        r = await self._send("GET", f"https://blobs.perchance.org/generator-screenshots/{name}")
+        r = await self._send("GET", f"https://blobs.perchance.org/generator-screenshots/{_q(name, safe='')}")
         if r.status_code != 200 or not r.content:
             return {"ok": False, "name": name, "error": f"HTTP {r.status_code} (no screenshot?)"}
         return {"ok": True, "name": name, "bytes": r.content,
@@ -603,7 +604,7 @@ class PerchanceAPI:
     async def dynamic_meta(self, name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """GET /api/getDynamicMetaData?__generatorName=NAME&... -> rendered title/description/image."""
         client = await self._get_client()
-        q = {"__generatorName": name, **(params or {})}
+        q = {**(params or {}), "__generatorName": name}
         r = await self._send("GET", f"{BASE}/api/getDynamicMetaData", params=q)
         if r.status_code != 200:
             return {"ok": False, "name": name, "error": f"HTTP {r.status_code}"}

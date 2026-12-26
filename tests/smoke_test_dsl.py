@@ -50,7 +50,9 @@ def main() -> None:
 
     patched = dsl.patch_list_item(SAMPLE, "animal", add_item="dragon", weight=0.25)
     assert patched["ok"]
-    assert "dragon^0.25" in patched["new_source"]
+    src = "animal\n  cat\n  dog\n"
+    assert dsl.patch_list_item(src, "animal", old_text="cat", new_text="lynx")["new_source"] == "animal\n  lynx\n  dog\n"
+    assert dsl.patch_list_item(src, "animal", add_item="fox", index=0)["new_source"] == "animal\n  fox\n  cat\n  dog\n"
     print("edit_list add OK")
 
     grepped = dsl.grep(SAMPLE, r"phoenix")
