@@ -13,6 +13,7 @@ Parsing model (matches typical Perchance source):
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -119,10 +120,16 @@ class PerchanceDSL:
                 current = node
                 add_item(current, stripped, i)
 
+        if title is None:
+            for node in lists:
+                if node.name.lower() == "title" and node.items:
+                    title = node.items[0]
+                    break
         return lists, imports, title, comment_count
 
     def outline(self, source: str, *, limit: int = 500) -> dict[str, Any]:
         """Line map of lists + imports + basic stats."""
+        limit = max(0, limit)
         lines = source.splitlines()
         lists, imports, title, comment_count = self._parse_lists(source)
 
@@ -153,19 +160,26 @@ class PerchanceDSL:
     def analyze_lists(self, source: str) -> dict[str, Any]:
         """Weights, empty lists, undefined refs, possibly unused lists."""
         lists_list, _imports, _title, _cc = self._parse_lists(source)
-        lists = {n.name: n for n in lists_list}
+        lists = {n.name: n for n in lists_list}  # last wins for defined-set only
 
         refs: dict[str, list[int]] = {}
+        assigned: set[str] = set()
         for node in lists_list:
             for item, line_no in zip(node.items, node.item_lines, strict=False):
                 for br in self.BRACKET_EXPR.finditer(item):
-                    expr = br.group(1).split(".")[0].split("(")[0].strip()
+                    raw_expr = br.group(1).strip()
+                    am = re.match(r"^([a-zA-Z_$][\w$]*)\s*=(?!=)", raw_expr)
+                    if am:
+                        assigned.add(am.group(1))
+                        raw_expr = raw_expr[am.end():].strip()
+                    expr = raw_expr.split(".")[0].split("(")[0].strip()
                     if expr and re.match(r"^[a-zA-Z_$]", expr):
                         refs.setdefault(expr, []).append(line_no)
 
-        empty = [n for n, node in lists.items() if len(node.items) == 0 and n != "_orphan"]
+        empty = [node.name for node in lists_list if len(node.items) == 0 and node.name != "_orphan"]
         weighted = []
-        for name, node in lists.items():
+        for node in lists_list:
+            name = node.name
             ws = [w for w in node.weights if w is not None]
             if ws:
                 weighted.append(
@@ -184,14 +198,14 @@ class PerchanceDSL:
         builtins = {
             "this", "selectOne", "selectMany", "pluralForm", "upperCase",
             "lowerCase", "evaluateItem", "joinItems", "output", "title",
-            "import", "true", "false", "null", "undefined", "a", "an",
+            "import", "true", "false", "null", "undefined", "a", "an", "Math", "JSON", "Date", "Number", "String", "Array", "Object", "parseInt", "parseFloat", "isNaN", "console", "window", "document",
         }
-        maybe_orphan_refs = sorted((referenced - defined) - builtins)
+        maybe_orphan_refs = sorted((referenced - defined - assigned) - builtins)
         unused_lists = sorted(defined - referenced - {"output", "title", "meta", "$meta"})
 
         return {
             "ok": True,
-            "list_count": len(defined),
+            "list_count": len([n for n in lists_list if n.name != "_orphan"]),
             "empty_lists": empty,
             "weighted_lists": weighted,
             "undefined_references": maybe_orphan_refs[:50],
@@ -205,6 +219,7 @@ class PerchanceDSL:
     def find_list(self, source: str, list_name: str) -> dict[str, Any]:
         """Return exact range and items for a named list."""
         lists_list, _, _, _ = self._parse_lists(source)
+        occurrences = sum(1 for n in lists_list if n.name == list_name)
         for node in lists_list:
             if node.name == list_name:
                 items = [
@@ -223,6 +238,7 @@ class PerchanceDSL:
                     "start_line": node.line,
                     "end_line": end_line,
                     "item_count": len(items),
+                    "occurrences": occurrences,
                     "items": items,
                 }
         return {"ok": False, "error": f"List '{list_name}' not found"}
@@ -239,11 +255,20 @@ class PerchanceDSL:
         index: int | None = None,
     ) -> dict[str, Any]:
         """Structured edit of a list. Returns new full source."""
-        if weight is not None and weight < 0:
-            return {"ok": False, "error": "weight must be >= 0"}
+        if weight is not None and (not math.isfinite(weight) or weight < 0):
+            return {"ok": False, "error": "weight must be a finite number >= 0"}
+        for label, val in (("add_item", add_item), ("new_text", new_text), ("old_text", old_text)):
+            if val is not None and ("\n" in val or "\r" in val):
+                return {"ok": False, "error": f"{label} must be a single line"}
+        if add_item is not None and (old_text is not None or new_text is not None):
+            return {"ok": False, "error": "add_item cannot combine with old_text/new_text"}
+        if old_text is not None and index is not None and new_text is not None:
+            return {"ok": False, "error": "pass old_text or index with new_text, not both"}
         info = self.find_list(source, list_name)
         if not info.get("ok"):
             return info
+        if info.get("occurrences", 1) > 1:
+            return {"ok": False, "error": f"list '{list_name}' defined {info['occurrences']} times; ambiguous"}
 
         raw_lines = source.splitlines()
         ends_with_nl = source.endswith("\n")
@@ -337,6 +362,8 @@ class PerchanceDSL:
         max_matches: int = 50,
     ) -> dict[str, Any]:
         """Regex grep over source with line numbers."""
+        if not pattern:
+            return {"ok": False, "error": "pattern must not be empty"}
         flags = re.I if ignore_case else 0
         try:
             rx = re.compile(pattern, flags)
