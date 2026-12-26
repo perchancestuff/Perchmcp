@@ -1,4 +1,4 @@
-"""Profile sizes after v1.28 tool consolidation."""
+"""Profile sizes after v1.29 set_meta."""
 import os, subprocess, sys
 from pathlib import Path
 
@@ -17,10 +17,10 @@ def count(env):
     return int(out.stdout.strip())
 
 for env, want in [
-    ({}, 46),
-    ({"PERCH_PROFILE": "core"}, 17),
-    ({"PERCH_PROFILE": "live"}, 46),
-    ({"PERCH_PROFILE": "full"}, 110),
+    ({}, 47),
+    ({"PERCH_PROFILE": "core"}, 18),
+    ({"PERCH_PROFILE": "live"}, 47),
+    ({"PERCH_PROFILE": "full"}, 111),
     ({"PERCH_READ_ONLY": "1"}, 11),
 ]:
     got = count(env)

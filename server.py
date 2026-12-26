@@ -2012,7 +2012,6 @@ async def delete_upload(deletion_url: Annotated[str, Field(description='Deletion
         if isinstance(result, dict) and isinstance(result.get("result"), dict):
             return json.dumps(result["result"], ensure_ascii=False, indent=2)
         return json.dumps(result, ensure_ascii=False, indent=2, default=str)
-    import urllib.request
     try:
         with _open_no_redirect(deletion_url, timeout=30) as resp:
             body = json.loads(resp.read().decode() or "{}")
@@ -3014,9 +3013,6 @@ async def _rename_any(old, new):
     gen = data.get("generator") or {}
     if not gen.get("id"):
         return None, _err(f"No generator id for {old}; created copy left as-is", created=old, keys=sorted(gen)[:20])
-    fields = ("{currentName:%s, newName:%s, generatorId:%s, expectedRenameRevision:%s,"
-              " operationId:crypto.randomUUID(), editorClientId:localStorage.getItem('perchanceEditorClientId')}"
-              % (json.dumps(old), json.dumps(new), json.dumps(gen["id"]), json.dumps(gen.get("renameRevision"))))
     # operationId must match settle, so do both legs in one in-page call
     if not SESSION.running: return None, _err("No live session. Call start first.")
     js = f"""async () => {{

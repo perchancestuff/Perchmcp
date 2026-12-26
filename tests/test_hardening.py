@@ -106,8 +106,8 @@ def readonly_registration():
                          text=True, env=env,
                          cwd=str(Path(__file__).resolve().parent.parent))
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "12 [] []", out.stdout
-    print("read-only registers exactly the 12-tool allowlist OK")
+    assert out.stdout.strip() == "11 [] []", out.stdout
+    print("read-only registers exactly the 11-tool allowlist OK")
 
 async def gen_dir_symlink_and_dupes():
     api = PerchanceAPI()

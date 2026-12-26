@@ -1,6 +1,6 @@
 import inspect
 """Registry contract: banner groups, profiles, and tool functions must agree."""
-import sys, re, pathlib, asyncio
+import sys, re, pathlib
 sys.argv = [sys.argv[0]]
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 import server
