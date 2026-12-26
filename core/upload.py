@@ -14,14 +14,14 @@ async def upload_public(data: bytes, filename: str, expiry: str = "24h") -> dict
         raise ValueError("empty upload")
     if len(data) > MAX_BYTES:
         raise ValueError(f"{len(data)} bytes exceeds Litterbox 200MB cap")
-    filename = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name) or "file.bin"
+    filename = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name).strip(".") or "file.bin"
     async with httpx.AsyncClient(timeout=120, follow_redirects=False) as c:
         r = await c.post(ENDPOINT,
             data={"reqtype": "fileupload", "time": expiry},
             files={"fileToUpload": (filename, data)})
     r.raise_for_status()
     url = r.text.strip()
-    if not url.startswith("https://"):
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]*catbox\.moe/\S+", url):
         raise RuntimeError(f"Litterbox rejected upload: {url[:200]}")
     now = int(time.time())
     return {"ok": True, "url": url, "host": "litterbox.catbox.moe",

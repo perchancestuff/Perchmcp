@@ -27,6 +27,7 @@ def _tools():
     allow = _allowed()
     return {n: f for n, f in vars(_server).items()
             if inspect.iscoroutinefunction(f) and not n.startswith("_")
+            and getattr(f, "__module__", None) == "server"
             and (allow is None or n in allow)}
 
 TOOLS = sorted(_tools())
@@ -38,7 +39,12 @@ async def _call(name, *a, **kw):
 
 def run(coro):
     """Run an async perch call from sync code."""
-    return asyncio.run(coro)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    coro.close()
+    raise RuntimeError("perch.run() inside a running event loop; await the a_-prefixed call instead")
 
 class Perch:
     """Sync client; prefix a method with a_ for the async version."""
