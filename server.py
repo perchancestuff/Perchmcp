@@ -249,7 +249,7 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
         if write_files and not force and gen.is_dir():
             baseline = {}
             if baseline_path.is_file():
-                try: baseline = json.loads(baseline_path.read_text()).get("files", {})
+                try: baseline = _baseline_files(baseline_path)
                 except Exception: baseline = {}
             remote = await API.fetch_generator(name)
             if not remote.get("ok"):
@@ -262,7 +262,7 @@ async def pull(name: Annotated[str, Field(description='Generator name, the <name
             for rel, rhash in remote_hashes.items():
                 f = gen / rel
                 if not f.is_file():
-                    if baseline.get(rel): local_changed.append(rel+' (missing)')
+                    if baseline.get(rel): conflicts.append({'file': rel, 'baseline': 'missing locally, edited since last pull'})
                     continue
                 lhash = hashlib.sha256(f.read_bytes()).hexdigest()
                 if lhash != rhash and baseline.get(rel) != lhash:
@@ -915,6 +915,18 @@ async def delete_src_live(path: Annotated[str, Field(description='File path, rel
 
 
 
+def _baseline_files(path):
+    try:
+        d=json.loads(path.read_text())
+        f=d.get("files") if isinstance(d,dict) else None
+        return f if isinstance(f,dict) else {}
+    except Exception:
+        return {}
+def _json_payload(data):
+    try:
+        return json.dumps(json.loads(data)) if data.strip()[:1] in "[{" else json.dumps(data)
+    except Exception:
+        return json.dumps(data)
 def _gen_dir(name: str) -> Path:
     _d=WORKSPACE.path_for(name)
     if _d.is_symlink(): raise ValueError(f"generator dir is a symlink, refusing: {_d}")
@@ -1361,7 +1373,7 @@ async def _push_all_impl(name, dry_run=True, delete=False, force=False, panes_on
     baseline = {}
     bp = gen_dir / ".perch-baseline.json"
     if bp.is_file():
-        try: baseline = json.loads(bp.read_text()).get("files", {})
+        try: baseline = _baseline_files(bp)
         except Exception: baseline = {}
     diverged = []
     for pane, fname in (("model", "main.pjs"), ("output", "index.html")):
@@ -2354,14 +2366,14 @@ async def generator_test(name: Annotated[str, Field(description='Generator name;
     if getattr(SESSION,"generator_name",None)!=name: return _err(f"session is on {SESSION.generator_name}, not {name}")
     if SESSION._preview_frame() is None: return _err("no preview frame; refusing editor-page fallback")
     defaults=data.get("defaults") or {}
-    timeout=min(int(defaults.get("timeout_ms",5000)),10000)
+    timeout=min(max(int(defaults.get("timeout_ms",5000)) if str(defaults.get("timeout_ms",5000)).lstrip("-").isdigit() else 5000,100),10000) if isinstance(defaults,dict) else 5000
     vp=None
     if viewport:
         m=re.fullmatch(r"(\d+)x(\d+)",viewport.strip())
         if not m: return _err("viewport must be WxH")
         vp=(int(m.group(1)),int(m.group(2)))
     elif isinstance(defaults.get("viewport"),dict):
-        vp=(int(defaults["viewport"]["width"]),int(defaults["viewport"]["height"]))
+        vp=(int(defaults["viewport"].get("width",0) or 0),int(defaults["viewport"].get("height",0) or 0)) if str(defaults["viewport"].get("width","")).isdigit() and str(defaults["viewport"].get("height","")).isdigit() else None
     if vp and (vp[0]>2560 or vp[1]>1600 or vp[0]<50 or vp[1]<50): return _err("viewport out of range")
     prev_vp=SESSION._page.viewport_size if SESSION._page else None
     t_start=time.time(); results=[]
@@ -2509,8 +2521,8 @@ async def generator_check(name: Annotated[str, Field(description='Existing gener
     try:
         out=WORKSPACE.gen_dir(name)/"check-report.json"
         out.parent.mkdir(parents=True,exist_ok=True)
+        out.write_text(json.dumps({**report,"report_path":str(out),"report_saved":True},indent=2,default=str))
         report["report_path"]=str(out); report["report_saved"]=True
-        out.write_text(json.dumps(report,indent=2,default=str))
     except Exception as e:
         report["report_error"]=str(e)[:500]; report["ok"]=False
     return json.dumps(report,ensure_ascii=False,indent=2,default=str)
@@ -2852,7 +2864,7 @@ async def check_ownership(name: Annotated[str, Field(description='Generator name
             headers:{{'Content-Type':'application/json'}},
             body: JSON.stringify({{email:user.email, sessionToken:user.sessionToken, generatorName:gen}})}});
         const data = await r.json().catch(() => ({{}}));
-        return {{ok:true, generator:gen, account_email:user.email,
+        return {{ok:true, generator:gen, account_email_present:!!user.email,
                  owns_open_generator: window.userOwnsThisGenerator ?? null, response:data}};
     }}"""
     result = await SESSION.evaluate(js, frame="page")
@@ -2884,8 +2896,9 @@ async def list_my_generators(filter: Annotated[str, Field(description='Optional 
     """List every generator owned by the account signed into the live session (name, views, isPrivate) plus the folder map. Requires start first. Use to find duplicates, audit the account, or resolve exact names. Not recent_generators (public feed); not workspace_status (local copies only)."""
     data, err = await _account_call("/api/getGeneratorsByUser", "{}")
     if err: return err
-    gens = data.get("generators") or []
-    if filter: gens = [g for g in gens if filter.lower() in (g.get("name") or "").lower()]
+    gens = data.get("generators") if isinstance(data.get("generators"),list) else []
+    gens=[g for g in gens if isinstance(g,dict)]
+    if filter: gens = [g for g in gens if filter.lower() in str(g.get("name") or "").lower()]
     return json.dumps({"ok": data.get("status") == "success", "count": len(gens),
         "generators": gens, "generatorFolderMap": data.get("generatorFolderMap")}, ensure_ascii=False, indent=2)
 
@@ -2907,7 +2920,7 @@ async def delete_generator(name: Annotated[str, Field(description='Generator nam
     data, err = await _account_call("/api/deleteGenerator", f"{{generatorName:{json.dumps(name)}}}")
     if err: return err
     after, _ = await _account_call("/api/getGeneratorPageData", f"{{generatorName:{json.dumps(name)}}}")
-    return json.dumps({"ok": data.get("status") == "success", "name": name,
+    return json.dumps({"ok": data.get("status") == "success" and bool(after) and after.get("status") != "success" and not (after.get("generator") or {}), "name": name,
         "response": data, "after": (after or {}).get("status", "unknown")}, ensure_ascii=False, indent=2)
 
 @mcp.tool()
@@ -3140,6 +3153,7 @@ def _strip_collab(obj):
 async def collab_key(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", validate_key: Annotated[str, Field(description='Optional collab key to validate instead of fetching yours')] = "", reveal: Annotated[bool, Field(description='Show the actual key/link (secret-bearing); default redacted')] = False) -> str:
     """Get the collab edit key/link for an owned generator, or validate a key with validate_key. The key is a bearer credential: anyone with the link can edit, treat it like a password and never write it to workspace files. Requires start first (validate_key is public). Not check_ownership (account owns it?); not set_generator_privacy (public/private)."""
     gen = name or SESSION.generator_name
+    if validate_key and not gen: return _err("No generator. Pass name or start first.")
     if validate_key:
         import urllib.request, urllib.parse
         url = ("https://perchance.org/api/validateCollabEditKey?generatorName="
@@ -3317,7 +3331,8 @@ async def server_state_backup(name: Annotated[str, Field(description='Generator 
     if status != 200:
         return _err(f"state fetch HTTP {status}: {word}", generator=gen)
     h = {k.lower(): v for k, v in headers.items()}
-    total = int(h.get("x-psp-state-length") or 0)
+    total = int(h.get("x-psp-state-length")) if str(h.get("x-psp-state-length") or "").isdigit() else 0
+    if total > 67108864: return _err("state too large", generator=gen, bytes=total)
     sha = (h.get("x-psp-state-sha256") or "").lower()
     magic = b"PSPSTATE1\n"
     if not body.startswith(magic) or total <= 0:
@@ -3332,7 +3347,7 @@ async def server_state_backup(name: Annotated[str, Field(description='Generator 
     digest = hashlib.sha256(bytes(state)).hexdigest()
     trimmed = bytes(state).rstrip(b"\x00")
     if digest != sha: return _err("state sha256 mismatch; not writing backup", generator=gen, sha256=sha, computed=digest)
-    out_path = _safe_upload_path(path) if path else Path(f"{gen}-server-state.bin")
+    out_path = _safe_upload_path(path) if path else WORKSPACE.gen_dir(gen) / f"{gen}-server-state.bin"
     Path(out_path).write_bytes(trimmed)
     Path(str(out_path)+".json").write_text(json.dumps(
         {"generator":gen,"stateBytes":total,"fileBytes":len(trimmed),"sha256":sha}))
@@ -3355,10 +3370,10 @@ async def server_state_restore(path: Annotated[str, Field(description='Local bac
     file_bytes = _rp.read_bytes()
     _side=Path(str(_rp)+".json")
     if _side.is_file():
-        _meta=json.loads(_side.read_text())
+        _meta=json.loads(_side.read_text()); _meta=_meta if isinstance(_meta,dict) else {}
         if _meta.get("generator") not in (None,gen):
             return _err("backup sidecar is for a different generator", sidecar=_meta)
-        _total=int(_meta.get("stateBytes") or 0)
+        _total=int(_meta.get("stateBytes")) if str(_meta.get("stateBytes") or "").isdigit() else 0
         if _total>len(file_bytes):
             file_bytes=file_bytes+b"\x00"*(_total-len(file_bytes))
         if _meta.get("sha256") and hashlib.sha256(file_bytes).hexdigest()!=_meta["sha256"]:
@@ -3463,7 +3478,7 @@ async def stale_check(name: Annotated[str, Field(description='Generator name; em
             baseline = {}
             bp = gen / ".perch-baseline.json"
             if bp.is_file():
-                try: baseline = json.loads(bp.read_text()).get("files", {})
+                try: baseline = _baseline_files(bp)
                 except Exception: baseline = {}
             remote = await API.fetch_generator(gen_name)
             if not remote.get("ok"):
@@ -3476,7 +3491,8 @@ async def stale_check(name: Annotated[str, Field(description='Generator name; em
             for rel, rhash in remote_hashes.items():
                 f = gen / rel
                 if not f.is_file():
-                    continue
+                            local_changed.append(rel+" (missing)") if baseline.get(rel) else None
+                            continue
                 lhash = hashlib.sha256(f.read_bytes()).hexdigest()
                 if lhash == rhash: continue
                 base = baseline.get(rel)
@@ -3486,7 +3502,8 @@ async def stale_check(name: Annotated[str, Field(description='Generator name; em
             _src_dir=gen/"src"; _local_src={}
             if _src_dir.is_dir():
                 for _f in sorted(_src_dir.rglob("*")):
-                    if _f.is_file() and not _f.is_symlink():
+                    if _f.is_symlink(): diverged.append("src/"+_f.relative_to(_src_dir).as_posix()+" (symlink)")
+                    elif _f.is_file():
                         _local_src[_f.relative_to(_src_dir).as_posix()]=hashlib.sha256(_f.read_bytes()).hexdigest()
             _man=await API.list_src(gen_name)
             if not _man.get("ok"):
@@ -3674,7 +3691,7 @@ async def upload_public(
     expiry: 1h | 12h | 24h | 72h. Give exactly one of path / content.
     Anyone with the URL can fetch it until expiry; never upload secrets.
      Temporary expiring public URL (Litterbox). Not upload_perchance for permanent Perchance storage."""
-    if bool(path) == bool(content):
+    if (path is None) == (content is None) or path == "":
         return _err("Give exactly one of path / content")
     try:
         if path:
@@ -3721,6 +3738,7 @@ async def server_set_code(code: Annotated[str, Field(description='Server-side Ja
         out["model"] = await EDITOR.write_live_pane(
             "model",
             model["content"].rstrip() + "\ncreateServerSocket = {import:server-plugin}\n")
+    if "</script" in code.lower(): return _err("server code must not contain </script>")
     block = '<script type="text/x-server-plugin">\n' + code.strip() + "\n</script>\n"
     text = html["content"]
     marker = '<script type="text/x-server-plugin">'
@@ -3735,9 +3753,10 @@ async def server_set_code(code: Annotated[str, Field(description='Server-side Ja
     if save and _writes_ok:
         out["save"] = await EDITOR.save_live()
         if out["save"].get("ok") and force: _clear_dirty(_g)
+        elif not out["save"].get("ok"): _mark_dirty(_g, "panes", "server_set_code save failed")
     elif save:
         _mark_dirty(_g, "panes", "server_set_code pane write failed")
-        out["refresh"] = await EDITOR.refresh_preview(mode="hot")
+    out["refresh"] = await EDITOR.refresh_preview(mode="hot")
     out["ok"] = all(bool(out[s].get("ok")) for s in
                     ("model", "html", "save", "refresh") if s in out)
     if not out["ok"]:
@@ -3781,7 +3800,7 @@ async def server_rpc(method: Annotated[str, Field(description='HTTP method: GET,
      Call a server function and wait for its reply. Not server_message, which sends without expecting a function result."""
     if not SESSION.running:
         return _err("No live session. Call start first.")
-    body = (f"out.result = await s.rpc[{json.dumps(method)}]({json.dumps(data)});")
+    body = (f"out.result = await s.rpc[{json.dumps(method)}]({_json_payload(data)});")
     result = await SESSION.evaluate(_server_socket_js(body), frame="preview")
     if isinstance(result, dict) and isinstance(result.get("result"), dict):
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
@@ -3798,8 +3817,8 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
     if not SESSION.running:
         return _err("No live session. Call start first.")
     wait_ms = max(0, min(wait_ms, 30000))
-    body = (f"s.send({json.dumps(data)});"
-            f"await new Promise(r => setTimeout(r, {wait_ms}));")
+    body = (f"s.send({_json_payload(data)});"
+                                                  f"await new Promise(r => setTimeout(r, {wait_ms}));")
     result = await SESSION.evaluate(_server_socket_js(body), frame="preview")
     if isinstance(result, dict) and isinstance(result.get("result"), dict):
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
@@ -3885,9 +3904,9 @@ def main() -> None:
         from ui import serve
         serve(WORKSPACE, _READ_ONLY, _CORE, _LIVE, TOOL_GROUPS)
         return
-    if "doctor" in sys.argv or "--doctor" in sys.argv:
+    if sys.argv[1:2] in (["doctor"], ["--doctor"]):
         raise SystemExit(_doctor())
-    if "--tools" in sys.argv:
+    if "--tools" in sys.argv[1:]:
         _pretty_tools()
         return
     if sys.stdin.isatty() and sys.stderr.isatty():
