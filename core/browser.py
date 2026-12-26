@@ -75,11 +75,11 @@ class BrowserSession:
         primary = engine or self.engine
         p_headed = self.headed if headed is None else headed
         alt = "firefox" if primary == "chromium" else "chromium"
-        if engine is not None and headed is not None:
-            matrix = [(primary, p_headed)]
-        else:
-            matrix = [(primary, p_headed), (primary, True),
-                      (alt, True), (alt, False)]
+        engines = [primary] if engine is not None else [primary, alt]
+        headeds = [p_headed] if headed is not None else [p_headed, True, False]
+        preferred = [(primary, p_headed), (primary, True), (alt, True),
+                     (alt, False), (primary, False), (alt, p_headed)]
+        matrix = [(e, h) for e, h in preferred if e in engines and h in headeds]
         seen, attempts, result = set(), [], {}
         for eng, hd in matrix:
             if (eng, hd) in seen: continue
@@ -95,6 +95,8 @@ class BrowserSession:
                              "cloudflare_challenge": cf,
                              "error": result.get("error")})
             if attempts[-1]["ok"]:
+                break
+            if "playwright not installed" in str(result.get("error", "")):
                 break
             await self.stop()
         result["ladder_attempts"] = attempts
@@ -216,10 +218,11 @@ class BrowserSession:
             return {"ok": False, "error": f"Failed to create page ({self.engine}): {self._redact(str(e))}"}
 
         # Build editor URL
+        from urllib.parse import quote as _quote
         fragment = "edit"
         if collab_key:
-            fragment = f"edit:collab={collab_key}"
-        url = f"https://perchance.org/{name}#{fragment}"
+            fragment = f"edit:collab={_quote(collab_key, safe='')}"
+        url = f"https://perchance.org/{_quote(name, safe='')}#{fragment}"
 
         try:
             await self._page.goto(url, wait_until="domcontentloaded", timeout=60_000)
@@ -394,6 +397,8 @@ class BrowserSession:
         assert self._page
         t0 = time.perf_counter()
         try:
+            if frame not in ("page", "preview", "iframe", "output"):
+                return {"ok": False, "error": f"unknown frame: {frame!r}", "frame": frame}
             target = self._page
             if frame in ("preview", "iframe", "output"):
                 frames = [f for f in self._page.frames
@@ -406,7 +411,7 @@ class BrowserSession:
                                or (_up(f.url).hostname or "").endswith(".perchance.org")), None)
                 if target is None:
                     return {"ok": False, "error": "no trusted perchance.org preview frame; refusing arbitrary frame", "frame": frame}
-            result = await target.evaluate(js)
+            result = self._redact_obj(await target.evaluate(js))
             return {
                 "ok": True,
                 "result": result,
@@ -427,39 +432,65 @@ class BrowserSession:
         frames=[f for f in self._page.frames if f!=self._page.main_frame]
         from urllib.parse import urlparse as _up
         return next((f for f in frames if (_up(f.url).hostname or "")=="perchance.org" or (_up(f.url).hostname or "").endswith(".perchance.org")), None)
+    async def _preview_call(self, fn):
+        try:
+            return await fn()
+        except Exception as e:
+            return {"ok": False, "error": self._redact(str(e))}
+
     async def preview_click(self, selector, timeout=5000):
-        fr=self._preview_frame()
-        if not fr: return {"ok":False,"error":"no preview frame"}
-        await fr.locator(selector).first.click(timeout=timeout); return {"ok":True}
+        fr = self._preview_frame()
+        if not fr: return {"ok": False, "error": "no preview frame"}
+        async def go():
+            await fr.locator(selector).first.click(timeout=timeout); return {"ok": True}
+        return await self._preview_call(go)
+
     async def preview_fill(self, selector, value, timeout=5000):
-        fr=self._preview_frame()
-        if not fr: return {"ok":False,"error":"no preview frame"}
-        await fr.locator(selector).first.fill(str(value), timeout=timeout); return {"ok":True}
+        fr = self._preview_frame()
+        if not fr: return {"ok": False, "error": "no preview frame"}
+        async def go():
+            await fr.locator(selector).first.fill(str(value), timeout=timeout); return {"ok": True}
+        return await self._preview_call(go)
+
     async def preview_select(self, selector, value, timeout=5000):
-        fr=self._preview_frame()
-        if not fr: return {"ok":False,"error":"no preview frame"}
-        await fr.locator(selector).first.select_option(str(value), timeout=timeout); return {"ok":True}
+        fr = self._preview_frame()
+        if not fr: return {"ok": False, "error": "no preview frame"}
+        async def go():
+            await fr.locator(selector).first.select_option(str(value), timeout=timeout); return {"ok": True}
+        return await self._preview_call(go)
+
     async def preview_press(self, selector, key, timeout=5000):
-        fr=self._preview_frame()
-        if not fr: return {"ok":False,"error":"no preview frame"}
-        await fr.locator(selector).first.press(str(key), timeout=timeout); return {"ok":True}
+        fr = self._preview_frame()
+        if not fr: return {"ok": False, "error": "no preview frame"}
+        async def go():
+            await fr.locator(selector).first.press(str(key), timeout=timeout); return {"ok": True}
+        return await self._preview_call(go)
+
     async def preview_wait_for(self, selector, state="visible", timeout=5000):
-        fr=self._preview_frame()
-        if not fr: return {"ok":False,"error":"no preview frame"}
-        await fr.locator(selector).first.wait_for(state=state, timeout=timeout); return {"ok":True}
+        fr = self._preview_frame()
+        if not fr: return {"ok": False, "error": "no preview frame"}
+        async def go():
+            await fr.locator(selector).first.wait_for(state=state, timeout=timeout); return {"ok": True}
+        return await self._preview_call(go)
+
     async def preview_read(self, selector=None, attribute=None):
-        fr=self._preview_frame()
-        if not fr: return {"ok":False,"error":"no preview frame","url":None}
-        out={"ok":True,"url":fr.url}
-        if selector:
-            loc=fr.locator(selector); out["count"]=await loc.count()
-            if out["count"]:
-                first=loc.first
-                out["visible"]=await first.is_visible()
-                out["text"]=(await first.inner_text())[:4000]
-                if attribute: out["attribute"]=await first.get_attribute(attribute)
-            else: out["visible"]=False; out["text"]=None
-        return out
+        fr = self._preview_frame()
+        if not fr: return {"ok": False, "error": "no preview frame", "url": None}
+        async def go():
+            out = {"ok": True, "url": self._redact(fr.url)}
+            if selector:
+                loc = fr.locator(selector); out["count"] = await loc.count()
+                if out["count"]:
+                    first = loc.first
+                    out["visible"] = await first.is_visible()
+                    out["text"] = self._redact((await first.inner_text())[:4000])
+                    if attribute:
+                        v = await first.get_attribute(attribute)
+                        out["attribute"] = self._redact(v) if isinstance(v, str) else v
+                else:
+                    out["visible"] = False; out["text"] = None
+            return out
+        return await self._preview_call(go)
 
     async def screenshot(
         self,
@@ -480,7 +511,7 @@ class BrowserSession:
             if what == "preview":
                 # Try to screenshot the main generator iframe
                 fr = self._preview_frame()
-                frame_el = await fr.frame_element() if fr else await self._page.query_selector("iframe")
+                frame_el = await fr.frame_element() if fr else None
                 if frame_el:
                     await frame_el.screenshot(path=str(path))
                 else:
@@ -653,6 +684,10 @@ class BrowserSession:
             return {'ok': False, 'error': f'navigate only allows https://perchance.org URLs: {self._redact(url)}'}
         try:
             await self._page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            from urllib.parse import unquote as _uq
+            self.generator_name = _uq(_u.path.strip("/")) or None
+            _frag = _u.fragment
+            self.collab_key = _uq(_frag.split("collab=",1)[1].split("&")[0]) if "collab=" in _frag else None
             return {"ok": True, "url": self._redact(self._page.url)}
         except Exception as e:
             return {"ok": False, "error": self._redact(str(e))}
@@ -663,6 +698,6 @@ class BrowserSession:
         assert self._page
         try:
             html = await self._page.content()
-            return {"ok": True, "length": len(html), "html_preview": self._redact(html[:2000])}
+            return {"ok": True, "length": len(html), "html_preview": self._redact(html)[:2000]}
         except Exception as e:
             return {"ok": False, "error": self._redact(str(e))}
