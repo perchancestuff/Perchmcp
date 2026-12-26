@@ -12,6 +12,7 @@ Layout:
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import time
 from pathlib import Path
@@ -24,6 +25,14 @@ class Workspace:
             root = Path.cwd() / ".perchance-workspace"
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _atomic_write(path: Path, content: str) -> None:
+        if path.is_symlink():
+            raise ValueError(f"refusing to write through symlink: {path}")
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(content, encoding="utf-8", newline="")
+        os.replace(tmp, path)
 
     def path_for(self, name: str) -> Path:
         if not name or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in name):
@@ -65,7 +74,7 @@ class Workspace:
     def write_model(self, name: str, content: str) -> dict[str, Any]:
         self.gen_dir(name)
         p = self.model_path(name)
-        p.write_text(content, encoding="utf-8", newline="")
+        self._atomic_write(p, content)
         self._touch_meta(name, "model")
         return {
             "ok": True,
@@ -77,7 +86,7 @@ class Workspace:
     def write_output(self, name: str, content: str) -> dict[str, Any]:
         self.gen_dir(name)
         p = self.output_path(name)
-        p.write_text(content, encoding="utf-8", newline="")
+        self._atomic_write(p, content)
         self._touch_meta(name, "output")
         return {
             "ok": True,
@@ -112,7 +121,11 @@ class Workspace:
             ("output", self.output_path(name)),
         ):
             if path.exists():
-                text = path.read_text(encoding="utf-8")
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except (UnicodeDecodeError, OSError) as e:
+                    info[label] = {"path": str(path), "error": str(e)}
+                    continue
                 info[label] = {
                     "path": str(path),
                     "bytes": path.stat().st_size,
@@ -127,10 +140,13 @@ class Workspace:
         if src_dir.is_dir():
             for f in sorted(src_dir.rglob("*")):
                 if f.is_file() and not f.is_symlink():
-                    data = f.read_bytes()
+                    h = hashlib.sha256(); size = 0
+                    with f.open("rb") as fh:
+                        for chunk in iter(lambda: fh.read(65536), b""):
+                            h.update(chunk); size += len(chunk)
                     src_files[f.relative_to(src_dir).as_posix()] = {
-                        "bytes": len(data),
-                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "bytes": size,
+                        "sha256": h.hexdigest(),
                     }
         info["src"] = {"path": str(src_dir), "exists": src_dir.is_dir(),
                        "file_count": len(src_files),
@@ -146,6 +162,7 @@ class Workspace:
 
     def diff_lines(self, old: str, new: str, context: int = 2) -> list[str]:
         """Simple unified-ish line diff for agent readability."""
+        context = max(0, context)
         old_lines = old.splitlines()
         new_lines = new.splitlines()
         # Minimal LCS-free diff for clarity (not optimal, but fine for agents)
@@ -164,10 +181,12 @@ class Workspace:
         return out
 
     def list_generators(self) -> list[str]:
+        if not self.root.is_dir():
+            return []
         return sorted(
             p.name
             for p in self.root.iterdir()
-            if p.is_dir() and not p.name.startswith(".")
+            if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
         )
 
     def _touch_meta(self, name: str, pane: str) -> None:
@@ -176,11 +195,13 @@ class Workspace:
         if meta_path.exists():
             try:
                 data = json.loads(meta_path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    data = {}
             except Exception:
                 data = {}
         data["last_write"] = {"pane": pane, "ts": time.time()}
         data["name"] = name
-        meta_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self._atomic_write(meta_path, json.dumps(data, indent=2))
 
     def snapshot_history(self, name: str, model: str, output: str, label: str) -> dict[str, Any]:
         """Save panes under <name>/.history/<ts>/, prune to newest 20."""
@@ -192,19 +213,27 @@ class Workspace:
             n += 1
             d = base / f"{ts}-{n}"
         d.mkdir(parents=True)
-        (d / "main.pjs").write_text(model, encoding="utf-8", newline="")
-        (d / "index.html").write_text(output, encoding="utf-8", newline="")
+        self._atomic_write(d / "main.pjs", model)
+        self._atomic_write(d / "index.html", output)
         meta = {"id": d.name, "label": label, "ts": time.time(),
                 "model_sha256": hashlib.sha256(model.encode()).hexdigest()[:16],
                 "output_sha256": hashlib.sha256(output.encode()).hexdigest()[:16],
                 "model_lines": model.count("\n") + (1 if model else 0),
                 "output_lines": output.count("\n") + (1 if output else 0)}
-        (d / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        snaps = sorted(p for p in base.iterdir() if p.is_dir())
+        self._atomic_write(d / "meta.json", json.dumps(meta, indent=2))
+        def snap_key(p: Path):
+            head, _, tail = p.name.rpartition("-")
+            return (head, int(tail)) if tail.isdigit() and len(head) == 15 else (p.name, 0)
+        snaps = sorted((p for p in base.iterdir() if p.is_dir() and not p.is_symlink()), key=snap_key)
         for old in snaps[:-20]:
             for f in old.iterdir():
+                if f.is_dir() and not f.is_symlink():
+                    continue
                 f.unlink()
-            old.rmdir()
+            try:
+                old.rmdir()
+            except OSError:
+                pass
         return meta
 
     def list_history(self, name: str) -> list[dict[str, Any]]:
