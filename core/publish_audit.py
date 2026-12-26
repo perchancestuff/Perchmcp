@@ -5,6 +5,8 @@ from typing import Any
 from core.gate_audit import audit as gate_audit
 
 def audit(model: str, html: str, imported: dict[str, str] | None = None) -> dict[str, Any]:
+    model = model if isinstance(model,str) else ""
+    html = html if isinstance(html,str) else ""
     checks = []
     def add(cid, ok, detail, warn=False):
         checks.append({"id": cid, "status": "warn" if warn and not ok else ("pass" if ok else "fail"), "detail": detail})
@@ -13,17 +15,17 @@ def audit(model: str, html: str, imported: dict[str, str] | None = None) -> dict
     if m: meta = m.group(1)
     add("meta_present", bool(meta), "$meta block present" if meta else "no $meta block; search/preview will be bare")
     for field in ("title", "description", "tags", "image"):
-        ok = bool(re.search(rf"^\s*{field}\s*=", meta, re.M))
+        ok = bool(re.search(rf"^\s*{field}\s*=\s*\S", meta, re.M))
         add(f"meta_{field}", ok, f"$meta {field} set" if ok else f"$meta {field} missing", warn=(field in ("tags", "image")))
     todo = len(re.findall(r"\b(TODO|FIXME|XXX)\b", model + html))
     add("no_todo", todo == 0, "no TODO/FIXME markers" if not todo else f"{todo} TODO/FIXME marker(s) in source", warn=True)
     logs = len(re.findall(r"console\.log\(", html))
     add("no_console_log", logs == 0, "no console.log" if not logs else f"{logs} console.log call(s)", warn=True)
-    secrets = bool(re.search(r"(api[_-]?key|secret|password)\s*[:=]\s*['\"][^'\"]{8,}", model + html, re.I))
+    secrets = bool(re.search(r"(api[_-]?key|secret|password|access[_-]?token|bearer|private[_-]?key)\s*[:=]\s*['\"][^'\"]{8,}", model + html, re.I))
     add("no_secrets", not secrets, "no hardcoded secret pattern" if not secrets else "possible hardcoded secret; generators are public")
     gate = gate_audit(model, html, imported)
     adult = bool(re.search(r"18\+|\b(?:nsfw|adult)\b", model + html, re.I))
-    gate_ok = [c for c in gate["checks"] if c["id"] == "gate_present"][0]["status"] == "pass"
+    gate_ok = any(c.get("id") == "gate_present" and c.get("status") == "pass" for c in gate.get("checks",[]))
     add("gate_if_adult", gate_ok or not adult,
         "adult signals with gate present" if adult and gate_ok else
         "no adult signals" if not adult else "adult signals but no gate; run audit_age_gate")
