@@ -25,6 +25,8 @@ class LiveEditor:
         Attempt to read current editor pane content via page JS.
         Falls back to local workspace if live read fails.
         """
+        if pane not in ("model", "main", "lists", "output", "html", "index"):
+            return {"ok": False, "error": f"unknown pane: {pane!r}"}
         if not self.session.running:
             name = self.session.generator_name
             if name and self.workspace.exists(name):
@@ -75,8 +77,8 @@ class LiveEditor:
             """(() => {
                 const els = document.querySelectorAll('[contenteditable=true]');
                 if (!els.length) return null;
-                return els[0].innerText;
-            })()""",
+                return els[Math.min(%d, els.length-1)].innerText;
+            })()""" % idx,
         ]
 
         for js in probes:
@@ -116,6 +118,8 @@ class LiveEditor:
         Best-effort write into the live editor via CodeMirror / textarea.
         Always also updates local workspace.
         """
+        if pane not in ("model", "main", "lists", "output", "html", "index"):
+            return {"ok": False, "error": f"unknown pane: {pane!r}"}
         name = self.session.generator_name
         if name:
             self.workspace.write_pane(name, pane, content)
@@ -223,6 +227,8 @@ class LiveEditor:
         replace_all: bool = False,
     ) -> dict[str, Any]:
         """Read → replace → write. Uses workspace as source of truth when live read is flaky."""
+        if pane not in ("model", "main", "lists", "output", "html", "index"):
+            return {"ok": False, "error": f"unknown pane: {pane!r}"}
         t0 = time.perf_counter()
         name = self.session.generator_name
         if not name:
@@ -274,6 +280,8 @@ class LiveEditor:
         if not self.session.running:
             return {"ok": False, "error": "No active session"}
 
+        if mode not in ("hot", "rebuild"):
+            return {"ok": False, "error": f"unknown mode: {mode!r} (hot|rebuild)"}
         if mode == "hot":
             js = """(() => {
                 if (window.editor && typeof editor.updateOutput === 'function') {
@@ -324,7 +332,7 @@ class LiveEditor:
         res = await self.session.evaluate(js)
         snap = self.session.console_snapshot()
         return {
-            "ok": True,
+            "ok": bool(res.get("ok")),
             "page": self.session._redact_obj(res.get("result")),
             **snap,
         }
@@ -334,10 +342,12 @@ class LiveEditor:
             return {"ok": False, "error": "No live session. Call start first."}
         res = await self.session.evaluate(js, frame="page")
         err = str(res.get("error") or "")
-        if "Cannot convert undefined or null" in err or "reading '" in err and "null" in err:
+        if "Cannot convert undefined or null" in err or ("reading '" in err and "null" in err):
             return {"ok": True, "result": {"ok": False,
                     "error": "srcState not initialized for this generator (no draft/working set)",
                     "hint": "Call init_src_draft first, or open a generator you own / collab-edit."}}
+        if res.get("ok") and not isinstance(res.get("result"), dict):
+            return {"ok": True, "result": {"ok": False, "error": "unexpected srcState result type"}}
         return res
 
     async def init_src_draft(self) -> dict[str, Any]:
@@ -385,7 +395,7 @@ class LiveEditor:
         }}""")
         out = res.get("result") or {"ok": False, "error": res.get("error")}
         if out.get("ok"):
-            raw = base64.b64decode(out.pop("b64"))
+            raw = base64.b64decode(out.pop("b64", ""))
             out["path"] = path
             out["sha256"] = hashlib.sha256(raw).hexdigest()
             try:
@@ -461,10 +471,15 @@ class LiveEditor:
     async def write_src_live(self, path: str, content: str | None = None,
                              content_b64: str | None = None, save: bool = False) -> dict[str, Any]:
         import base64, hashlib, json
+        if content is not None and content_b64 is not None:
+            return {"ok": False, "error": "pass content or content_b64, not both"}
         if content is not None:
             raw = content.encode("utf-8")
         elif content_b64 is not None:
-            raw = base64.b64decode(content_b64)
+            try:
+                raw = base64.b64decode(content_b64, validate=True)
+            except Exception as e:
+                return {"ok": False, "error": f"invalid content_b64: {e}"}
         else:
             return {"ok": False, "error": "content or content_b64 required"}
         init = await self.init_src_draft()
