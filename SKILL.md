@@ -33,7 +33,7 @@ start {name, collab_key?, headed?}
 push_all {name}                               # dry run: pane diffs + src plan
 push_all {name, dry_run: false}               # apply, save, hash-verify
 refresh {mode: hot|rebuild}
-snapshot / click / type_text / press / wait / set_viewport / shot / batch / eval_js / ai_helper_ask / console_errors
+snapshot / click / type_text / press / wait / set_viewport / shot / batch / eval_js / ai_helper_ask / ai_helper_reset_draft / console_errors
 stop
 ```
 
@@ -67,6 +67,7 @@ generateText = {import:ai-text-plugin}
 
 - **generate_text** {instruction, start_with?, stop_sequences?}
 - **ai_helper_ask** {prompt, timeout_s?, new_chat?} — editor AI Helper coding chat (not ai-text-plugin); edits draft only, never saves
+- **ai_helper_reset_draft** {name} — discard Helper's stale draft copy; stop/start after
 - **generate_image** {prompt, resolution: 512x512|512x768|768x512} saves PNG to `.perchance-workspace/<name>/generated/`
 - Missing import errors name the exact line to add: add it, save, refresh, retry
 - Importing AI plugins shows ads to logged-out visitors; warn the user before adding to a public generator

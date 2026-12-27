@@ -75,7 +75,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -1790,6 +1790,36 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
         last=st.get("len",-1)
     return _err(f"AI Helper did not settle within {timeout_s}s",
                 partial=(st.get("fresh","") or "")[-4000:], saved=False)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+@_serialize_live
+async def ai_helper_reset_draft(name: Annotated[str, Field(description='Generator whose AI Helper draft workspace to discard')]) -> str:
+    """Discard the AI Helper's stale draft workspace for a generator.
+
+    The Helper keeps its own file copy (IndexedDB aiDraftWorkspaces) and will
+    overwrite newer editor/remote code with it. If ai_helper_ask reports code
+    that no longer exists, reset here, then stop/start the session so the
+    Helper rebuilds its copy from the saved generator. Unsaved Helper draft
+    edits are lost; saved generator content is untouched. Fixed JS only.
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start first (any generator; storage is per-origin).")
+    js = """
+    (async () => {
+      const db=await new Promise((res,rej)=>{const r=indexedDB.open('aiDraftWorkspaces');
+        r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+      const row=await new Promise((res,rej)=>{const q=db.transaction('meta').objectStore('meta').get(%s);
+        q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);});
+      if(!row) return {existed:false};
+      await new Promise((res,rej)=>{const tx=db.transaction('meta','readwrite');
+        tx.objectStore('meta').delete(%s);tx.oncomplete=res;tx.onerror=()=>rej(tx.error);});
+      return {existed:true,bytes:JSON.stringify(row).length};
+    })()
+    """ % (json.dumps(name), json.dumps(name))
+    res=(await SESSION.evaluate(js, frame="page")).get("result") or {}
+    return _ok(name=name, existed=bool(res.get("existed")), discarded_bytes=res.get("bytes",0),
+               next="stop then start the generator so the Helper rebuilds from saved code")
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
@@ -3983,8 +4013,8 @@ async def help_tools() -> str:
         "profiles": {
             "read-only": "11 tools; browser-free, no eval, no remote writes. Local workspace cache updates are permitted only through pull/auto-pull. generator_screenshot is a documented local JPEG artifact-write exception.",
             "core": "18 tools; read-only capabilities plus local workspace editing.",
-            "live": "51 tools; default profile, adds browser session, live editor, sync, and release workflows.",
-            "full": "115 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
+            "live": "52 tools; default profile, adds browser session, live editor, sync, and release workflows.",
+            "full": "116 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
         },
         "read_source": "pull (include_src when needed) → inspect(operation=...) / outline / analyze_lists / grep_source / read_local / find_list",
         "inspection": "inspect(operation=..., args_json=...) consolidates browser-free analysis. Its operations do not auto-pull.",
