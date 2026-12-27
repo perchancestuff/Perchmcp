@@ -1745,6 +1745,11 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
     if not prompt.strip():
         return _err("prompt is empty")
     timeout_s = max(10, min(int(timeout_s), 900))
+    for _ in range(30):
+        probe = await SESSION.evaluate("!!document.getElementById('aiAgentInputEl')", frame="page")
+        if (probe.get('result') if isinstance(probe, dict) else probe):
+            break
+        await asyncio.sleep(2)
     if new_chat:
         await SESSION.evaluate("document.getElementById('aiAgentNewChatBtn')?.click(); true", frame="page")
         await asyncio.sleep(1)
@@ -1780,9 +1785,9 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
     while time.time()-t0 < timeout_s:
         await asyncio.sleep(2)
         st=(await SESSION.evaluate(poll_js, frame="page")).get("result") or {}
-        if st.get("len",0)>before and st.get("len")==last and not st.get("queue") and not st.get("btnDisabled"):
+        if st.get("len",0)>before and st.get("len")==last and not st.get("btnDisabled"):
             stable+=1
-            if stable>=2:
+            if stable>=3:
                 return _ok(reply=st.get("fresh","").strip(), seconds=round(time.time()-t0),
                            saved=False, note="Draft only. Review, then save_live to keep.")
         else:
