@@ -66,6 +66,7 @@ flowchart LR
 | **Own your account** | Create, duplicate, rename, privacy, folders, notes, revisions, HTML export |
 | **Generate with Perchance AI** | Real text & image generation through the official plugins |
 | **Audit before shipping** | Publish checklist + age-gate checks |
+| **Brand your generators** | `brand_setup` once (your name/tags/image/icon, fork-friendly), then `brand_generator` / `brand_my_generators` apply $meta branding to one or every workspace generator, with progress and verified publish |
 
 ## Quick start
 
@@ -130,8 +131,8 @@ Undo that last push.
 | Perchance AI | 2 | Yes |
 | Plugins | 12 | Yes |
 | Account | 20 | Mixed |
-| Sharing & meta | 5 | Mixed |
-| **Total** | **111** | |
+| Sharing & meta | 8 | Mixed |
+| **Total** | **114** | |
 
 Call `help_tools` for the guided tour.
 
@@ -210,7 +211,7 @@ Both folders are gitignored. Never commit `.perchance-browser/`.
 
 ## Live mode notes
 
-- **Engine**: Firefox by default (best Cloudflare behavior). Automatic recovery + engine failover.
+- **Engine**: Firefox by default (best Cloudflare behavior). Automatic recovery + engine failover; the winning engine/headed mode is persisted (`last-engine.json`) so fresh processes skip failed ladder attempts. Batch tools reuse one live session, navigating between generators instead of relaunching the browser.
 - **Factory pipeline**: `factory_ship` creates, writes locally, and audits a new generator, then stops; publishing requires generator_release_prepare + confirm.
 - **Screenshots browser-free**: `generator_screenshot` downloads a generator's public og:image JPEG with sha256.
 - **Regression tests**: `generator_test` runs deterministic JSON suites (`tests/smoke.json` in the workspace) against the preview frame: click/fill/select/press/wait_for plus visible/text/count/attribute/url/console assertions, failure screenshots, no arbitrary JS and no eval opt-in.
@@ -261,6 +262,8 @@ Key points:
 
 **[Perch Reader](https://perchance.org/perch-reader)**  
 A full TTS reader (Kokoro, Pocket, Piper, voice cloning, audiobooks) upgraded to v2.4.0 entirely through perch — including Media Session controls, sleep timer, pronunciation dictionary, and PDF upload. Built from Termux.
+
+**Forge suite** — 12 generators (sudoku, chess, checkers, backgammon, solitaire, calendar, contacts, tasks, CRM, wiki, template, staging) created, synced, and branded entirely through perch; `brand_my_generators` republishes the whole set in ~26 seconds.
 
 ---
 
