@@ -2549,7 +2549,10 @@ async def generator_test(name: Annotated[str, Field(description='Generator name;
     tests=data["tests"]
     if not SESSION.running: return _err("no active session; call start first")
     if getattr(SESSION,"generator_name",None)!=name: return _err(f"session is on {SESSION.generator_name}, not {name}")
-    if SESSION._preview_frame() is None: return _err("no preview frame; refusing editor-page fallback")
+    for _ in range(50):
+        if SESSION._preview_frame() is not None: break
+        await asyncio.sleep(0.2)
+    if SESSION._preview_frame() is None: return _err("no preview frame after 10s; refusing editor-page fallback")
     defaults=data.get("defaults") or {}
     timeout=min(max(int(defaults.get("timeout_ms",5000)) if str(defaults.get("timeout_ms",5000)).lstrip("-").isdigit() else 5000,100),10000) if isinstance(defaults,dict) else 5000
     vp=None
