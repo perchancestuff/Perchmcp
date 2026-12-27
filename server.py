@@ -1326,7 +1326,7 @@ async def push_all(name: Annotated[str, Field(description='Generator name, the <
             return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff/pull, or save_live force=true to accept the draft as-is. A panes_only push does not clear a src-dirty flag.", draft_dirty=True)
         return await _push_all_impl(name, dry_run, delete, force, panes_only)
 
-async def _push_all_impl(name, dry_run=True, delete=False, force=False, panes_only=False, payload=None, delete_allowlist=None) -> str:
+async def _push_all_impl(name, dry_run=True, delete=False, force=False, panes_only=False, payload=None, delete_allowlist=None, save_even_if_no_work=False) -> str:
     """Sync panes + src/ from workspace to generator in one reviewed plan.
 
     Panes: local main.pjs/index.html vs remote (sha256 + unified diff).
@@ -1413,6 +1413,13 @@ async def _push_all_impl(name, dry_run=True, delete=False, force=False, panes_on
                    note=("Remote diverged from pull baseline; applying needs force=true and overwrites browser edits. " if diverged else "") + "Re-run with dry_run=false to apply"
                         + ("; src deletes also need delete=true."
                            if src_plan.get("deletes") and not delete else "."))
+    if not changed_panes and not src_work and save_even_if_no_work and SESSION.running and SESSION.generator_name == name:
+        save_res = await EDITOR.save_live()
+        if not save_res.get("ok"):
+            _mark_dirty(name, "src", "save failed persisting staged src restore")
+            return _err("save_live failed persisting staged src changes; draft dirty.", plan=plan, save=SESSION._redact_obj(save_res))
+        return _ok(name=name, dry_run=False, applied=False, verified=True, saved=True, plan=plan,
+                   note="No pane/src work to push; saved to persist staged draft changes.")
     if not changed_panes and not src_work:
         if not panes_only and not (src_plan.get("deletes") and not delete):
             _write_baseline(gen_dir, files_override={k:hashlib.sha256(v).hexdigest() for k,v in payload.items()} if payload is not None else None)
@@ -1641,7 +1648,7 @@ async def _undo_impl(name: Annotated[str, Field(description='Generator name, the
             if failed:
                 _mark_dirty(name, "src", "undo src restore partially failed")
                 return _err("Workspace restored but live src restore failed; NOT saved. Draft dirty, reconcile with push_all force=true.", restored=restored, src_restored=src_restored, pre_undo_snapshot=pre["id"], failed=failed)
-        pushed = json.loads(await _push_all_impl(name, dry_run=False, force=True, panes_only=True))
+        pushed = json.loads(await _push_all_impl(name, dry_run=False, force=True, panes_only=True, save_even_if_no_work=bool(src_manifest)))
         if src_manifest and pushed.get("ok") and pushed.get("verified"):
             after=await API.list_src(name); after_files=after.get("files") or {}
             bad=[p for p in src_manifest["adds"] if p in after_files]
