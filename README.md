@@ -19,7 +19,7 @@ Edit it on disk with structure-aware tools.
 Push it live. Save it for real. Generate images and text with Perchance’s own AI.  
 Then undo everything if you change your mind.
 
-**106 tools. Python. stdio.**  
+**111 tools. Python. stdio.**  
 Files on disk are the source of truth — not chat history.
 
 Built for long agent sessions that don’t lose context.

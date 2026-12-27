@@ -1620,6 +1620,7 @@ async def patch_live(
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def refresh(mode: Annotated[str, Field(description="Refresh mode: 'hot' in-page update (default) or 'rebuild' reload preview iframe")] = "hot") -> str:
     """Refresh the generator preview after edits. mode=hot (default) runs in-page update hooks without reloading, preserving preview state; mode=rebuild reloads the preview iframe from scratch. Use hot first, rebuild when hot does not reflect the change."""
     return json.dumps(await EDITOR.refresh_preview(mode=mode), ensure_ascii=False, indent=2)
@@ -1639,6 +1640,7 @@ async def console_errors() -> str:
     return json.dumps(SESSION._redact_obj(result), ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def eval_js(js: Annotated[str, Field(description='JavaScript expression or statements to evaluate')], frame: Annotated[str, Field(description="Where to run: 'page' (editor) or 'preview' (generator iframe)")] = "page") -> str:
     """Evaluate JavaScript in the live page and return the result as JSON. frame=page (default) runs in the editor, frame=preview runs inside the generator iframe. Treat generator code as untrusted. Prefer click/type_text/press for UI actions; use eval_js for state inspection and actions with no UI equivalent."""
     if os.environ.get("PERCH_ALLOW_EVAL","").strip().lower() not in ("1","true","yes","on"):
@@ -1647,23 +1649,27 @@ async def eval_js(js: Annotated[str, Field(description='JavaScript expression or
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def click(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], nth: Annotated[int, Field(description='Zero-based index when the selector matches multiple elements')] = 0) -> str:
     """Click an element in the live editor page by CSS selector, nth picks among multiple matches. Requires a running session from start. Use snapshot first to discover selectors; use hover for hover-only menus."""
     return json.dumps(await SESSION.click(selector, nth=nth), ensure_ascii=False, indent=2)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def hover(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], nth: Annotated[int, Field(description='Zero-based index when the selector matches multiple elements')] = 0) -> str:
     """Hover the mouse over an element in the live editor page by CSS selector, nth picks among multiple matches. Requires a running session from start. Use before click when a menu or tooltip only appears on hover."""
     return json.dumps(await SESSION.hover(selector, nth=nth), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def type_text(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], text: Annotated[str, Field(description='Text to type into the field')], clear: Annotated[bool, Field(description='Clear the field before typing')] = True) -> str:
     """Type text into an input or textarea in the live page by CSS selector, clearing the field first by default (clear=true); set clear=false to append. Requires a running session from start. Use eval_js to set a value programmatically when typing does not trigger the page's handlers."""
     return json.dumps(await SESSION.type_text(selector, text, clear=clear), ensure_ascii=False, indent=2)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def shot(what: Annotated[str, Field(description="What to screenshot: 'editor' page or 'preview' iframe")] = "editor", path: Annotated[str | None, Field(description='File path, relative to the generator src/ or workspace folder')] = None) -> str:
     """Screenshot the live editor page or the preview iframe and save it to a file, returning the path. Requires start. Use snapshot when you need element selectors instead of a picture."""
     try:
@@ -1675,6 +1681,7 @@ async def shot(what: Annotated[str, Field(description="What to screenshot: 'edit
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_serialize_live
 async def snapshot(frame: Annotated[str, Field(description="Where to run: 'page' (editor) or 'preview' (generator iframe)")] = "page", limit: Annotated[int, Field(description='Maximum number of lines or items to return')] = 120) -> str:
     """
     List visible interactive elements (buttons, links, inputs) with
@@ -1685,6 +1692,7 @@ async def snapshot(frame: Annotated[str, Field(description="Where to run: 'page'
                       ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def press(key: Annotated[str, Field(description='Key or shortcut to press, e.g. Enter, Tab, Escape, ArrowDown, Control+A')], selector: Annotated[str | None, Field(description='CSS selector for the target element in the live page')] = None) -> str:
     """Press a keyboard key or shortcut (Enter, Escape, Tab, arrows, Ctrl+A, etc.) in the live editor page.
 
@@ -1695,11 +1703,13 @@ async def press(key: Annotated[str, Field(description='Key or shortcut to press,
     return json.dumps(await SESSION.press(key, selector=selector), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def set_viewport(width: Annotated[int, Field(description='Width in pixels')], height: Annotated[int, Field(description='Height in pixels')]) -> str:
     """Resize the live page viewport to width x height pixels, e.g. 390x844 to check a phone layout, then use shot to see the result. Requires start. This changes only the local browser window, not the generator itself."""
     return json.dumps(await SESSION.set_viewport(width, height), ensure_ascii=False, indent=2)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def wait(selector: Annotated[str | None, Field(description='CSS selector for the target element in the live page')] = None, text: Annotated[str | None, Field(description='Text to wait for anywhere in the page')] = None,
                ms: Annotated[int, Field(description='Milliseconds to wait')] = 0, timeout: Annotated[int, Field(description='Timeout in milliseconds before giving up')] = 15_000) -> str:
     """Wait in the live page for a CSS selector to appear, for text to appear, or for a fixed number of milliseconds (ms, default 0). Gives up after timeout milliseconds (default 15000) and reports failure instead of hanging. Requires start; use after click or navigate when the page needs time to settle."""
@@ -1771,6 +1781,7 @@ def _truncate(obj: Any, limit: int = 2000) -> Any:
     return obj
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def batch(steps_json: Annotated[str, Field(description='JSON array of UI action steps to run in order')], timeout_ms: Annotated[int, Field(description='Overall timeout for the whole chain, milliseconds')] = 120_000,
                 step_delay_ms: Annotated[int, Field(description='Delay between steps, milliseconds')] = 0) -> str:
     """
