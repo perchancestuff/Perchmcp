@@ -3126,6 +3126,21 @@ async def diff_patches(name: Annotated[str, Field(description='Generator name; e
         ensure_ascii=False, indent=2, default=str)
 
 
+
+def _strip_public_id(obj):
+    if isinstance(obj, dict):
+        return {k: _strip_public_id(v) for k, v in obj.items() if k != "publicId"}
+    if isinstance(obj, list):
+        return [_strip_public_id(v) for v in obj]
+    return obj
+
+async def _set_privacy(name, is_private):
+    fields = f"{{generatorName:{json.dumps(name)}, isPrivate:{str(is_private).lower()}}}"
+    data, err = await _account_call("/api/changeGeneratorPrivacy", fields)
+    if err: return None, err
+    return {"ok": data.get("status") == "success", "is_private": is_private,
+            "response": _strip_public_id(data)}, None
+
 async def _duplicate(name):
     fields = ("{generatorName:%s, outputTemplateOverride:null, modelTextOverride:null,"
               " srcManifestOverride:null, editorClientId:localStorage.getItem('perchanceEditorClientId')}"
@@ -3157,17 +3172,24 @@ async def _rename_any(old, new):
     }}"""
     result = await SESSION.evaluate(js, frame="page")
     data = result.get("result") if isinstance(result, dict) else result
-    return data, None
+    return _strip_public_id(data), None
 
 @mcp.tool()
-async def duplicate_generator(name: Annotated[str, Field(description='Generator to duplicate; empty = open generator')] = "", new_name: Annotated[str, Field(description='Optional name for the copy; empty keeps the server-assigned name')] = "") -> str:
+async def duplicate_generator(name: Annotated[str, Field(description='Generator to duplicate; empty = open generator')] = "", new_name: Annotated[str, Field(description='Optional name for the copy; empty keeps the server-assigned name')] = "", private: Annotated[bool | None, Field(description='Set copy private/public before rename; omit to inherit template privacy')] = None) -> str:
     """Duplicate a generator server-side into your account (saved state; unsaved live edits are not included). Returns newGeneratorName, renamed to new_name if given. Requires start first. Not fork_generator (local workspace copy only); not create_generator (blank/template start)."""
     src = name or SESSION.generator_name
     if not src: return _err("No generator given and none open. Call start first or pass name.")
     data, err = await _duplicate(src)
     if err: return err
     created = data.get("newGeneratorName")
-    out = {"ok": data.get("status") == "success", "source": src, "created": created, "response": data}
+    out = {"ok": data.get("status") == "success", "source": src, "created": created, "response": _strip_public_id(data)}
+    if created and private is not None:
+        priv, perr = await _set_privacy(created, private)
+        out["privacy"] = priv or perr
+        if not (priv and priv.get("ok")):
+            out["ok"] = False
+            out["note"] = "Copy created but privacy set failed; not renamed. Fix with set_generator_privacy."
+            return json.dumps(out, ensure_ascii=False, indent=2, default=str)
     if created and new_name and new_name != created:
         ren, rerr = await _rename_any(created, new_name)
         out["rename"] = ren or rerr
@@ -3176,8 +3198,8 @@ async def duplicate_generator(name: Annotated[str, Field(description='Generator 
     return json.dumps(out, ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool()
-async def create_generator(name: Annotated[str, Field(description='Name for the new generator (must be free, 4+ chars)')], template: Annotated[str, Field(description='Generator to copy as the starting point; empty = open generator')] = "") -> str:
-    """Create a new generator in your account. Perchance has no create endpoint, so this duplicates template (or the open generator) and renames the copy to name; overwrite panes after with write_live/push_all. Requires start first. Not fork_generator (local only); not duplicate_generator (keeps source content under a copy name)."""
+async def create_generator(name: Annotated[str, Field(description='Name for the new generator (must be free, 4+ chars)')], template: Annotated[str, Field(description='Generator to copy as the starting point; empty = open generator')] = "", private: Annotated[bool, Field(description='Make the new generator private (default) or public; set on the copy before rename')] = True) -> str:
+    """Create a new generator in your account. Perchance has no create endpoint, so this duplicates template (or the open generator), sets privacy on the copy (private by default), then renames it to name; overwrite panes after with write_live/push_all. Requires start first. Not fork_generator (local only); not duplicate_generator (keeps source content under a copy name)."""
     if len(name) < 4: return _err("Name must be 4+ characters", name=name)
     src = template or SESSION.generator_name
     if not src: return _err("No template given and none open. Call start first or pass template.")
@@ -3186,10 +3208,16 @@ async def create_generator(name: Annotated[str, Field(description='Name for the 
     created = data.get("newGeneratorName")
     if not created:
         return json.dumps({"ok": False, "template": src, "response": data}, ensure_ascii=False, indent=2, default=str)
+    priv, perr = await _set_privacy(created, private)
+    if not (priv and priv.get("ok")):
+        return json.dumps({"ok": False, "name": created, "template": src, "created_as": created,
+                           "privacy": priv or perr,
+                           "note": "Copy created but privacy set failed; not renamed. Fix with set_generator_privacy, then rename_generator."},
+                          ensure_ascii=False, indent=2, default=str)
     ren, rerr = await _rename_any(created, name)
     ok = bool(ren and ren.get("status") == "success")
-    return json.dumps({"ok": ok, "name": name if ok else created, "template": src,
-                       "created_as": created, "rename": ren or rerr}, ensure_ascii=False, indent=2, default=str)
+    return json.dumps({"ok": ok, "name": name if ok else created, "template": src, "private": private,
+                       "created_as": created, "privacy": priv, "rename": ren or rerr}, ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 async def download_generator(name: Annotated[str, Field(description='Generator name to download')], path: Annotated[str, Field(description='Output file path; empty = workspace/<name>/<name>-download.<ext>')] = "") -> str:
