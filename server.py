@@ -30,9 +30,13 @@ from mcp.types import ToolAnnotations
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP  # SDK v2
+    try:
+        from mcp.server.mcpserver import Context
+    except ImportError:
+        Context = object  # type: ignore
 except ModuleNotFoundError:
     try:
-        from mcp.server.fastmcp import FastMCP  # SDK v1
+        from mcp.server.fastmcp import Context, FastMCP  # SDK v1
     except ModuleNotFoundError:
         raise SystemExit(
             "perch: 'mcp' not found in this Python (" + sys.executable + ").\n"
@@ -71,7 +75,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -3072,6 +3076,96 @@ async def set_meta(name: Annotated[str, Field(description='Generator name, the <
     except Exception as e:
         return _err(str(e), name=name)
 
+
+_BRAND_IMAGE = "https://raw.githubusercontent.com/perchancestuff/Perchmcp/main/assets/brand/github-social-1280x640.png"
+_BRAND_ICON = "https://raw.githubusercontent.com/perchancestuff/Perchmcp/main/assets/brand/app-icon.png"
+
+def _existing_meta(name):
+    try:
+        lines = WORKSPACE.read_model(name).splitlines()
+    except Exception:
+        return {}
+    start = next((i for i, l in enumerate(lines) if l.strip() == "$meta"), None)
+    if start is None:
+        return {}
+    out = {}
+    for l in lines[start + 1:]:
+        if l and not l.startswith((" ", "\t")):
+            break
+        m = re.match(r"\s+(\w+)\s*=\s*(.*)$", l)
+        if m:
+            out[m.group(1)] = m.group(2).strip()
+    return out
+
+async def _brand_plan(name, title="", description="", tags="", image="", icon=""):
+    if not WORKSPACE.exists(name):
+        await API.pull(name, WORKSPACE.root)
+    cur = _existing_meta(name)
+    _acro = {"crm": "CRM", "ai": "AI", "api": "API", "ui": "UI", "kv": "KV"}
+    title = title.strip() or cur.get("title") or " ".join(_acro.get(w, w.capitalize()) for w in name.split("-"))
+    description = description.strip() or cur.get("description", "")
+    if not description:
+        description = f"{title} - built with Forge, powered by Perchmcp."
+    elif "forge" not in description.lower() and "perchmcp" not in description.lower():
+        description = description.rstrip(". ") + ". Built with Forge (Perchmcp)."
+    tag_list = [t.strip() for t in (tags or cur.get("tags", "")).split(",") if t.strip()]
+    for t in ("forge", "perchmcp"):
+        if t not in [x.lower() for x in tag_list]:
+            tag_list.append(t)
+    return {"title": title, "short_title": title, "description": description,
+            "tags": ", ".join(tag_list),
+            "image": image.strip() or _BRAND_IMAGE,
+            "icon": icon.strip() or _BRAND_ICON}
+
+@mcp.tool()
+async def brand_generator(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], title: Annotated[str, Field(description='Override title; empty derives from existing $meta or name')] = "", description: Annotated[str, Field(description='Override description; empty keeps existing and appends Forge attribution')] = "", tags: Annotated[str, Field(description='Override comma-separated tags; forge and perchmcp are always added')] = "", image: Annotated[str, Field(description='Share image URL; empty uses Forge brand image')] = "", icon: Annotated[str, Field(description='Icon URL; empty uses Forge brand icon')] = "", publish: Annotated[bool, Field(description='Also start, push panes, and save live')] = False, dry_run: Annotated[bool, Field(description='Report the branding plan without writing')] = False, force: Annotated[bool, Field(description='Force publish push even if remote diverged')] = False) -> str:
+    """Apply Forge/Perchmcp branding to a generator $meta: title, description with attribution, forge+perchmcp tags, brand share image and icon. Local workspace edit unless publish=true (start + panes-only push + save). dry_run reports the plan. Not set_meta (raw fields); not rename_generator."""
+    try:
+        plan = await _brand_plan(name, title, description, tags, image, icon)
+        if dry_run:
+            return _ok(name=name, dry_run=True, plan=plan)
+        applied = json.loads(await set_meta(name, **plan))
+        if not applied.get("ok"):
+            return json.dumps(applied, ensure_ascii=False, indent=2)
+        if not publish:
+            return _ok(name=name, plan=plan, applied=applied, note="local only; publish=true or push_all to publish")
+        _SESSION_EPOCH[0] += 1  # page context change invalidates check evidence
+        started = await SESSION.open_generator(name)
+        if not started.get("ok"):
+            return _err("branding applied locally but start failed", name=name, plan=plan, start=started)
+        pushed = json.loads(await push_all(name, dry_run=False, force=force, panes_only=True))
+        return _ok(name=name, plan=plan, published=bool(pushed.get("ok")), pushed=pushed)
+    except Exception as e:
+        return _err(str(e), name=name)
+
+@mcp.tool()
+async def brand_my_generators(filter: Annotated[str, Field(description='Substring matched against local workspace generator names (MCP-managed only)')] = "forge", publish: Annotated[bool, Field(description='Publish each after branding (start + panes-only push + save)')] = False, dry_run: Annotated[bool, Field(description='Report plans without writing (default)')] = True, exclude: Annotated[str, Field(description='Comma-separated generator names to skip')] = "", force: Annotated[bool, Field(description='Force publish pushes even if remote diverged')] = False, ctx: Context = None) -> str:
+    """Brand every MCP-managed generator in the local workspace matching filter, via brand_generator. Workspace-scoped on purpose: generators never pulled/created through this MCP are untouched. dry_run defaults true; set dry_run=false to apply, publish=true to also push+save each."""
+    try:
+        skip = {x.strip() for x in exclude.split(",") if x.strip()}
+        names = sorted(d.name for d in WORKSPACE.root.iterdir()
+                       if d.is_dir() and filter in d.name and d.name not in skip
+                       and (d / "main.pjs").is_file())
+        results = {}
+        for i, n in enumerate(names, 1):
+            if ctx is not None:
+                try:
+                    await ctx.report_progress(i - 1, len(names), f"branding {n} ({i}/{len(names)})")
+                except Exception:
+                    pass
+            results[n] = json.loads(await brand_generator(n, publish=publish, dry_run=dry_run, force=force))
+        if ctx is not None and names:
+            try:
+                await ctx.report_progress(len(names), len(names), "done")
+            except Exception:
+                pass
+        if publish and SESSION.running:
+            await stop()
+        return _ok(filter=filter, dry_run=dry_run, publish=publish, count=len(names),
+                   branded=[n for n, r in results.items() if r.get("ok")], results=results)
+    except Exception as e:
+        return _err(str(e), filter=filter)
+
 @mcp.tool()
 async def set_generator_privacy(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", is_private: Annotated[bool, Field(description='True = private, False = public')] = True) -> str:
     """Set an owned generator public or private. Requires start first. Not audit_publish (checks only); verify with list_my_generators isPrivate."""
@@ -3950,7 +4044,7 @@ TOOL_GROUPS = [
     ("UI automation", "eval_js snapshot shot batch generator_test generator_check click hover type_text press wait set_viewport"),
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
-    ("Sharing & meta", "set_meta upload_public upload_perchance delete_upload help_tools"),
+    ("Sharing & meta", "set_meta brand_generator brand_my_generators upload_public upload_perchance delete_upload help_tools"),
     ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),
 ]
 

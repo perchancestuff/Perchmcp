@@ -34,6 +34,15 @@ class BrowserSession:
         self.headed = headed
         self.workspace = workspace or Path.cwd() / ".perchance-browser"
         self.workspace.mkdir(parents=True, exist_ok=True)
+        try:  # remember winning engine/headed across processes
+            import json as _json
+            _saved = _json.loads((self.workspace / "last-engine.json").read_text())
+            if _saved.get("engine") in ("firefox", "chromium", "chrome", "webkit"):
+                self.engine = _saved["engine"]
+            if isinstance(_saved.get("headed"), bool):
+                self.headed = _saved["headed"]
+        except Exception:
+            pass
 
         self._playwright = None
         self._browser = None
@@ -95,6 +104,12 @@ class BrowserSession:
                              "cloudflare_challenge": cf,
                              "error": result.get("error")})
             if attempts[-1]["ok"]:
+                try:
+                    import json as _json
+                    (self.workspace / "last-engine.json").write_text(
+                        _json.dumps({"engine": eng, "headed": hd}))
+                except Exception:
+                    pass
                 break
             if "playwright not installed" in str(result.get("error", "")):
                 break
@@ -106,6 +121,33 @@ class BrowserSession:
                 "All ladder attempts failed; persistent profile may need "
                 "a manual headed pass to earn cf_clearance.")
         return result
+
+    async def open_generator(self, name: str) -> dict[str, Any]:
+        """Open generator editor reusing the running session when possible.
+
+        Same generator: status only. Different generator: navigate the
+        existing page (no browser relaunch, no engine ladder). No session:
+        full start(). Falls back to start(force=True) if navigation fails.
+        """
+        if self.running and self.generator_name == name and not self.collab_key:
+            st = await self.status(); st["reused"] = True; return st
+        if self.running:
+            from urllib.parse import quote as _quote
+            url = f"https://perchance.org/{_quote(name, safe='')}#edit"
+            try:
+                assert self._page
+                await self._page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+                await self._wait_for_editor(timeout_ms=45_000)
+                self.generator_name = name
+                self.collab_key = None
+                self.started_at = time.time()
+                self.last_error = None
+                st = await self.status()
+                st["reused"] = True; st["navigated"] = True; st["url"] = self._redact(url)
+                return st
+            except Exception:
+                return await self.start(name, force=True)
+        return await self.start(name)
 
     async def _start_once(
         self,
