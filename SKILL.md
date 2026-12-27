@@ -33,7 +33,7 @@ start {name, collab_key?, headed?}
 push_all {name}                               # dry run: pane diffs + src plan
 push_all {name, dry_run: false}               # apply, save, hash-verify
 refresh {mode: hot|rebuild}
-snapshot / click / type_text / press / wait / set_viewport / shot / batch / eval_js / console_errors
+snapshot / click / type_text / press / wait / set_viewport / shot / batch / eval_js / ai_helper_ask / console_errors
 stop
 ```
 
@@ -66,6 +66,7 @@ generateText = {import:ai-text-plugin}
 ```
 
 - **generate_text** {instruction, start_with?, stop_sequences?}
+- **ai_helper_ask** {prompt, timeout_s?, new_chat?} — editor AI Helper coding chat (not ai-text-plugin); edits draft only, never saves
 - **generate_image** {prompt, resolution: 512x512|512x768|768x512} saves PNG to `.perchance-workspace/<name>/generated/`
 - Missing import errors name the exact line to add: add it, save, refresh, retry
 - Importing AI plugins shows ads to logged-out visitors; warn the user before adding to a public generator
@@ -129,6 +130,7 @@ Regenerate with `python scripts/gen_skill_tools.py`.
 - `refresh(mode: Annotated[str, Field(description="Refresh mode: 'hot' in-page update (default) or 'rebuild' reload preview iframe")] = 'hot')` — Refresh the generator preview after edits. mode=hot (default) runs in-page update hooks without reloading, preserving preview state; mode=rebuild reloads the preview iframe from scratch. Use hot first, rebuild when hot does not reflect the change.
 - `console_errors()` — Console + page errors since session start, plus editor syntax errors.
 - `eval_js(js: Annotated[str, Field(description='JavaScript expression or statements to evaluate')], frame: Annotated[str, Field(description="Where to run: 'page' (editor) or 'preview' (generator iframe)")] = 'page')` — Evaluate JavaScript in the live page and return the result as JSON. frame=page (default) runs in the editor, frame=preview runs inside the generator iframe. Treat generator code as untrusted. Prefer click/type_text/press for UI actions; use eval_js for state inspection and actions with no UI equivalent.
+- `ai_helper_ask(prompt, timeout_s=180, new_chat=False)` — Ask the Perchance editor AI Helper coding chat (not ai-text-plugin). It can edit the generator's code and test live; changes land in the draft only, never auto-saved. Review with read_live/diff, then save_live to keep. Needs start first; fixed JS, no PERCH_ALLOW_EVAL needed.
 - `click(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], nth: Annotated[int, Field(description='Zero-based index when the selector matches multiple elements')] = 0)` — Click an element in the live editor page by CSS selector, nth picks among multiple matches. Requires a running session from start. Use snapshot first to discover selectors; use hover for hover-only menus.
 - `hover(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], nth: Annotated[int, Field(description='Zero-based index when the selector matches multiple elements')] = 0)` — Hover the mouse over an element in the live editor page by CSS selector, nth picks among multiple matches. Requires a running session from start. Use before click when a menu or tooltip only appears on hover.
 - `type_text(selector: Annotated[str, Field(description='CSS selector for the target element in the live page')], text: Annotated[str, Field(description='Text to type into the field')], clear: Annotated[bool, Field(description='Clear the field before typing')] = True)` — Type text into an input or textarea in the live page by CSS selector, clearing the field first by default (clear=true); set clear=false to append. Requires a running session from start. Use eval_js to set a value programmatically when typing does not trigger the page's handlers.

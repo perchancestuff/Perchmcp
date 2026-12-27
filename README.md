@@ -19,7 +19,7 @@ Edit it on disk with structure-aware tools.
 Push it live. Save it for real. Generate images and text with Perchance’s own AI.  
 Then undo everything if you change your mind.
 
-**114 tools. Python. stdio.**  
+**115 tools. Python. stdio.**  
 Files on disk are the source of truth — not chat history.
 
 Built for long agent sessions that don’t lose context.
@@ -155,10 +155,12 @@ it requires a running browser session and is not available in read-only/core.
 python server.py --read-only     # 11 read-only tools
 python server.py --profile=core  # 18 tools
 python server.py --profile=live  # 50 tools (default)
-python server.py --profile=full  # 114 tools, all legacy/admin/plugin tools
+python server.py --profile=full  # 115 tools, all legacy/admin/plugin tools
 ```
 
 `eval_js` is opt-in even in live/full: set `PERCH_ALLOW_EVAL=1` in the server env to enable arbitrary JS in the authenticated editor page.
+
+`ai_helper_ask` drives the editor's built-in AI Helper chat (not ai-text-plugin): it can edit the generator's code and test it live. Changes land in the draft only and are never auto-saved; review with `read_live`/`diff`, then `save_live` to keep them. Fixed JS only, so no `PERCH_ALLOW_EVAL` needed.
 
 The read-only profile prevents remote writes, browser access, and eval. Local workspace cache writes are permitted only through pull/auto-pull; inspect operations do not auto-pull. generator_screenshot is a documented local JPEG artifact-write exception.
 

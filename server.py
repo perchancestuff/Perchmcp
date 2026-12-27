@@ -75,7 +75,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -1728,6 +1728,68 @@ async def eval_js(js: Annotated[str, Field(description='JavaScript expression or
     if os.environ.get("PERCH_ALLOW_EVAL","").strip().lower() not in ("1","true","yes","on"):
         return _err("eval_js is opt-in: set PERCH_ALLOW_EVAL=1 in the MCP server env to enable arbitrary JS in the authenticated editor page")
     return json.dumps(SESSION._redact_obj(await SESSION.evaluate(js, frame=frame)), ensure_ascii=False, indent=2, default=str)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
+async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English request for the Perchance editor AI Helper, e.g. "add a dark mode toggle"')], timeout_s: Annotated[int, Field(description='Max seconds to wait for the reply to settle')] = 180, new_chat: Annotated[bool, Field(description='Clear the Helper conversation first (it forgets everything)')] = False) -> str:
+    """Ask the Perchance editor AI Helper (the coding chat in the edit screen).
+
+    This is NOT ai-text-plugin: the Helper can edit this generator's code and
+    test it live. Changes land in the live draft only; this tool never saves.
+    Review with read_live/diff, then save_live yourself if you want them kept.
+    Needs a live session (start first). Fixed JS only, no PERCH_ALLOW_EVAL needed.
+    """
+    if not SESSION.running:
+        return _err("No live session. Call start on the generator first.")
+    if not prompt.strip():
+        return _err("prompt is empty")
+    timeout_s = max(10, min(int(timeout_s), 900))
+    if new_chat:
+        await SESSION.evaluate("document.getElementById('aiAgentNewChatBtn')?.click(); true", frame="page")
+        await asyncio.sleep(1)
+    send_js = """
+    (() => {
+      const ta=document.getElementById('aiAgentInputEl');
+      const btn=document.getElementById('aiAgentSendBtn');
+      if(!ta||!btn) return {ok:false,why:'AI Helper panel not found (not in edit mode?)'};
+      if(btn.disabled) return {ok:false,why:'AI Helper is busy with a previous request'};
+      const before=(document.getElementById('aiAgentMsgsEl')?.innerText||'').length;
+      ta.focus(); ta.value=%s;
+      ta.dispatchEvent(new Event('input',{bubbles:true}));
+      ta.dispatchEvent(new Event('change',{bubbles:true}));
+      btn.click();
+      return {ok:true,before};
+    })()
+    """ % json.dumps(prompt)
+    sent = await SESSION.evaluate(send_js, frame="page")
+    res = sent.get("result") or {}
+    if not sent.get("ok") or not res.get("ok"):
+        return _err(res.get("why") or sent.get("error") or "could not send to AI Helper")
+    before = res["before"]
+    poll_js = """
+    (() => {
+      const t=document.getElementById('aiAgentMsgsEl')?.innerText||'';
+      const btn=document.getElementById('aiAgentSendBtn');
+      const q=(document.getElementById('aiAgentQueueRowEl')?.innerText||'').trim();
+      return {len:t.length, fresh:t.slice(%d).slice(0,12000),
+              btnDisabled:!!btn?.disabled, queue:q};
+    })()
+    """ % before
+    t0=time.time(); last=-1; stable=0; st={}
+    while time.time()-t0 < timeout_s:
+        await asyncio.sleep(2)
+        st=(await SESSION.evaluate(poll_js, frame="page")).get("result") or {}
+        if st.get("len",0)>before and st.get("len")==last and not st.get("queue") and not st.get("btnDisabled"):
+            stable+=1
+            if stable>=2:
+                return _ok(reply=st.get("fresh","").strip(), seconds=round(time.time()-t0),
+                           saved=False, note="Draft only. Review, then save_live to keep.")
+        else:
+            stable=0
+        last=st.get("len",-1)
+    return _err(f"AI Helper did not settle within {timeout_s}s",
+                partial=(st.get("fresh","") or "")[-4000:], saved=False)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
@@ -3921,8 +3983,8 @@ async def help_tools() -> str:
         "profiles": {
             "read-only": "11 tools; browser-free, no eval, no remote writes. Local workspace cache updates are permitted only through pull/auto-pull. generator_screenshot is a documented local JPEG artifact-write exception.",
             "core": "18 tools; read-only capabilities plus local workspace editing.",
-            "live": "47 tools; default profile, adds browser session, live editor, sync, and release workflows.",
-            "full": "111 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
+            "live": "51 tools; default profile, adds browser session, live editor, sync, and release workflows.",
+            "full": "115 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
         },
         "read_source": "pull (include_src when needed) → inspect(operation=...) / outline / analyze_lists / grep_source / read_local / find_list",
         "inspection": "inspect(operation=..., args_json=...) consolidates browser-free analysis. Its operations do not auto-pull.",
