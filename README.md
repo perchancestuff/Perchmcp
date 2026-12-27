@@ -1,3 +1,5 @@
+![Perchmcp — The Forge for Perchance](assets/brand/readme-banner-dark-1600x500.png)
+
 # perch
 
 ![perch](assets/banner.png)
