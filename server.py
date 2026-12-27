@@ -135,7 +135,10 @@ def _load_dirty(name):
 
 def _persist_dirty(name):
     f=_dirty_file(name)
-    if not f: return
+    if not f:
+        if _DRAFT_DIRTY.get(name):
+            print(f"perch: WARNING dirty state for {name!r} not persisted (no workspace dir); guard is memory-only until restart", file=sys.stderr)
+        return
     try:
         f.parent.mkdir(parents=True,exist_ok=True)
         if _DRAFT_DIRTY.get(name):
@@ -143,7 +146,8 @@ def _persist_dirty(name):
             with open(tmp,"rb+") as fh: os.fsync(fh.fileno())
             tmp.replace(f)
         elif f.exists(): f.unlink()
-    except Exception: pass
+    except Exception as e:
+        print(f"perch: WARNING failed to persist dirty state for {name!r}: {e}; guard is memory-only until restart", file=sys.stderr)
 
 def _is_dirty(name):
     _load_dirty(name); return name in _DRAFT_DIRTY
