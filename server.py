@@ -876,17 +876,19 @@ async def copy_lines(start_line: Annotated[int, Field(description='First line to
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 @_serialize_live
 async def init_src_draft() -> str:
-    """Initialize live src/ working set (local draft if none). Required before src tools on generators you don't own. No server save."""
+    """Initialize live src/ working set (local draft if none). Src tools auto-init; call explicitly to check draft state. No server save."""
     return json.dumps(await EDITOR.init_src_draft(), ensure_ascii=False, indent=2)
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def list_src_live() -> str:
-    """List the src/ files in the live editor session, including unsaved additions and deletions, read from the editor's in-page srcState. Read-only; requires start. Use list_src instead for the saved server-side manifest without a browser. Live session src/, including unsaved changes. Not list_src, which lists only saved server files."""
+    """List the src/ files in the live editor session, including unsaved additions and deletions, read from the editor's in-page srcState. Auto-initializes a local draft if none exists (no server save); requires start. Use list_src instead for the saved server-side manifest without a browser. Live session src/, including unsaved changes. Not list_src, which lists only saved server files."""
     return json.dumps(await EDITOR.list_src_live(), ensure_ascii=False, indent=2)
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+@_serialize_live
 async def read_src_live(path: Annotated[str, Field(description='File path, relative to the generator src/ or workspace folder')]) -> str:
-    """Read one src/ file from the live session, returning content plus sha256 for verification. Requires start. Use get_src instead for the saved version without a browser session."""
+    """Read one src/ file from the live session, returning content plus sha256 for verification. Auto-initializes a local draft if none exists (no server save); requires start. Use get_src instead for the saved version without a browser session."""
     data = await EDITOR.read_src_live(path)
     if isinstance(data.get("content"), str) and len(data["content"]) > 60_000:
         data["content"] = data["content"][:60_000] + "\n/* truncated */"

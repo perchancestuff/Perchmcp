@@ -364,6 +364,9 @@ class LiveEditor:
         return res.get("result") or {"ok": False, "error": res.get("error")}
 
     async def list_src_live(self) -> dict[str, Any]:
+        init = await self.init_src_draft()
+        if not init.get("ok"):
+            return {"ok": False, "error": "init_src_draft failed", "init": init}
         res = await self._src_eval("""async () => {
             const ss = window.srcState;
             if (!ss) return {ok:false, error:'window.srcState missing'};
@@ -377,6 +380,9 @@ class LiveEditor:
 
     async def read_src_live(self, path: str) -> dict[str, Any]:
         import base64, hashlib, json
+        init = await self.init_src_draft()
+        if not init.get("ok"):
+            return {"ok": False, "error": "init_src_draft failed", "init": init}
         res = await self._src_eval(f"""async () => {{
             const ss = window.srcState;
             if (!ss) return {{ok:false, error:'window.srcState missing'}};
