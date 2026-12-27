@@ -75,7 +75,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
@@ -3077,8 +3077,29 @@ async def set_meta(name: Annotated[str, Field(description='Generator name, the <
         return _err(str(e), name=name)
 
 
-_BRAND_IMAGE = "https://raw.githubusercontent.com/perchancestuff/Perchmcp/main/assets/brand/github-social-1280x640.png"
-_BRAND_ICON = "https://raw.githubusercontent.com/perchancestuff/Perchmcp/main/assets/brand/app-icon.png"
+_BRAND_DEFAULTS = {
+    "brand": "Forge",
+    "tags": "forge, perchmcp",
+    "image": "https://raw.githubusercontent.com/perchancestuff/Perchmcp/main/assets/brand/github-social-1280x640.png",
+    "icon": "https://raw.githubusercontent.com/perchancestuff/Perchmcp/main/assets/brand/app-icon.png",
+    "powered_by": "Perchmcp",
+}
+
+def _brand_config():
+    """Branding config: defaults < workspace brand.json < PERCH_BRAND_* env."""
+    cfg = dict(_BRAND_DEFAULTS)
+    try:
+        saved = json.loads((WORKSPACE.root / "brand.json").read_text())
+        if isinstance(saved, dict):
+            cfg.update({k: v for k, v in saved.items() if k in cfg and isinstance(v, str)})
+    except Exception:
+        pass
+    for key, env in (("brand", "PERCH_BRAND_NAME"), ("tags", "PERCH_BRAND_TAGS"),
+                     ("image", "PERCH_BRAND_IMAGE"), ("icon", "PERCH_BRAND_ICON"),
+                     ("powered_by", "PERCH_BRAND_POWERED_BY")):
+        if os.environ.get(env):
+            cfg[key] = os.environ[env]
+    return cfg
 
 def _existing_meta(name):
     try:
@@ -3101,21 +3122,50 @@ async def _brand_plan(name, title="", description="", tags="", image="", icon=""
     if not WORKSPACE.exists(name):
         await API.pull(name, WORKSPACE.root)
     cur = _existing_meta(name)
+    cfg = _brand_config()
     _acro = {"crm": "CRM", "ai": "AI", "api": "API", "ui": "UI", "kv": "KV"}
     title = title.strip() or cur.get("title") or " ".join(_acro.get(w, w.capitalize()) for w in name.split("-"))
     description = description.strip() or cur.get("description", "")
+    _attr = f"built with {cfg['brand']}" + (f", powered by {cfg['powered_by']}" if cfg["powered_by"] else "")
     if not description:
-        description = f"{title} - built with Forge, powered by Perchmcp."
-    elif "forge" not in description.lower() and "perchmcp" not in description.lower():
-        description = description.rstrip(". ") + ". Built with Forge (Perchmcp)."
+        description = f"{title} - {_attr}."
+    elif cfg["brand"].lower() not in description.lower() and "perchmcp" not in description.lower():
+        description = description.rstrip(". ") + f". {_attr.capitalize()}."
     tag_list = [t.strip() for t in (tags or cur.get("tags", "")).split(",") if t.strip()]
-    for t in ("forge", "perchmcp"):
-        if t not in [x.lower() for x in tag_list]:
+    for t in [x.strip() for x in cfg["tags"].split(",") if x.strip()]:
+        if t.lower() not in [x.lower() for x in tag_list]:
             tag_list.append(t)
     return {"title": title, "short_title": title, "description": description,
             "tags": ", ".join(tag_list),
-            "image": image.strip() or _BRAND_IMAGE,
-            "icon": icon.strip() or _BRAND_ICON}
+            "image": image.strip() or cfg["image"],
+            "icon": icon.strip() or cfg["icon"]}
+
+@mcp.tool()
+async def brand_setup(brand: Annotated[str, Field(description='Your brand name, e.g. Forge')] = "", tags: Annotated[str, Field(description='Comma-separated tags always added when branding')] = "", image: Annotated[str, Field(description='Share image URL (https)')] = "", icon: Annotated[str, Field(description='Icon URL (https)')] = "", powered_by: Annotated[str, Field(description='Attribution suffix, empty string in config removes it')] = "", show: Annotated[bool, Field(description='Only report current config')] = False, reset: Annotated[bool, Field(description='Delete saved config, back to Forge defaults')] = False) -> str:
+    """Set up your own branding for brand_generator/brand_my_generators (forks: run this once). Saves workspace brand.json; PERCH_BRAND_* env vars override it. No args or show=true reports current config. reset=true deletes saved config. Not brand_generator (applies branding)."""
+    try:
+        path = WORKSPACE.root / "brand.json"
+        if reset:
+            path.unlink(missing_ok=True)
+            return _ok(reset=True, config=_brand_config())
+        updates = {k: v.strip() for k, v in
+                   (("brand", brand), ("tags", tags), ("image", image),
+                    ("icon", icon), ("powered_by", powered_by)) if v.strip()}
+        if show or not updates:
+            return _ok(config=_brand_config(), saved=path.is_file(), path=str(path))
+        for k in ("image", "icon"):
+            if k in updates and not updates[k].startswith("https://"):
+                return _err(f"{k} must be an https URL", **{k: updates[k]})
+        saved = {}
+        try:
+            saved = json.loads(path.read_text())
+        except Exception:
+            pass
+        saved.update(updates)
+        path.write_text(json.dumps(saved, indent=2))
+        return _ok(saved=saved, config=_brand_config(), path=str(path))
+    except Exception as e:
+        return _err(str(e))
 
 @mcp.tool()
 async def brand_generator(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], title: Annotated[str, Field(description='Override title; empty derives from existing $meta or name')] = "", description: Annotated[str, Field(description='Override description; empty keeps existing and appends Forge attribution')] = "", tags: Annotated[str, Field(description='Override comma-separated tags; forge and perchmcp are always added')] = "", image: Annotated[str, Field(description='Share image URL; empty uses Forge brand image')] = "", icon: Annotated[str, Field(description='Icon URL; empty uses Forge brand icon')] = "", publish: Annotated[bool, Field(description='Also start, push panes, and save live')] = False, dry_run: Annotated[bool, Field(description='Report the branding plan without writing')] = False, force: Annotated[bool, Field(description='Force publish push even if remote diverged')] = False) -> str:
@@ -4044,7 +4094,7 @@ TOOL_GROUPS = [
     ("UI automation", "eval_js snapshot shot batch generator_test generator_check click hover type_text press wait set_viewport"),
     ("Perchance AI", "generate_image generate_text"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
-    ("Sharing & meta", "set_meta brand_generator brand_my_generators upload_public upload_perchance delete_upload help_tools"),
+    ("Sharing & meta", "set_meta brand_generator brand_my_generators brand_setup upload_public upload_perchance delete_upload help_tools"),
     ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),
 ]
 
