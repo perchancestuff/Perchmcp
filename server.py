@@ -2281,23 +2281,22 @@ async def super_fetch(url: Annotated[str, Field(description='Full URL to open or
         return json.dumps(result["result"], ensure_ascii=False, indent=2)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
-def _kv_js(folder: str, expr: str) -> str:
+def _kv_js(folder: str, expr: str, attr: str = 'kv') -> str:
     return f"""async () => {{
-      const kv = (typeof root !== 'undefined') ? root.kv : undefined;
-      if (!kv) return {{ok:false, error:'root.kv missing: add '
-        + 'kv = {{import:kv-plugin}} to lists pane, save, refresh'}};
+      const kv = (typeof root !== 'undefined') ? root[{json.dumps(attr)}] : undefined;
+      if (!kv) return {{ok:false, error:'root.{attr} missing: import plugin in lists pane, save, refresh'}};
       const folder = kv[{json.dumps(folder)}];
       const value = await ({expr});
       return {{ok:true, folder:{json.dumps(folder)}, value: value ?? null}};
     }}"""
 
-async def _kv_call(folder: str, expr: str) -> str:
+async def _kv_call(folder: str, expr: str, attr: str = 'kv') -> str:
     import re
     if not SESSION.running:
         return _err("No live session. Call start first.")
     if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", folder):
         return _err("folder must be a JS identifier (letters, digits, _ $)")
-    result = await SESSION.evaluate(_kv_js(folder, expr), frame="preview")
+    result = await SESSION.evaluate(_kv_js(folder, expr, attr), frame="preview")
     if isinstance(result, dict) and isinstance(result.get("result"), dict):
         return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
@@ -2327,6 +2326,45 @@ async def kv_delete(folder: Annotated[str, Field(description='kv-plugin folder n
 async def kv_keys(folder: Annotated[str, Field(description='kv-plugin folder name')]) -> str:
     """List all keys stored in a kv-plugin folder in the live generator. Read-only. Use kv_get to read a value, kv_set to write one."""
     return await _kv_call(folder, "folder.keys()")
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def cloud_kv_get(folder: Annotated[str, Field(description='cloud-kv folder name')], key: Annotated[str, Field(description='Key inside the folder')]) -> str:
+    """Get one value from a cloud-kv-plugin folder in the live generator (server-side storage, sync-code identity). Read-only; requires start on a generator importing cloudKv = {import:cloud-kv-plugin}. Not kv_get (local IndexedDB only)."""
+    return await _kv_call(folder, f"folder.get({json.dumps(key)})", attr="cloudKv")
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def cloud_kv_set(folder: Annotated[str, Field(description='cloud-kv folder name')], key: Annotated[str, Field(description='Key inside the folder')], value_json: Annotated[str, Field(description='JSON-encoded value to store')]) -> str:
+    """Store a JSON value under folder/key via cloud-kv-plugin in the live generator, overwriting any existing value. Requires start on a generator importing cloud-kv-plugin. Read back with cloud_kv_get."""
+    try:
+        value = json.loads(value_json)
+    except Exception as e:
+        return _err(f"value_json invalid JSON: {e}")
+    return await _kv_call(folder, f"folder.set({json.dumps(key)}, {json.dumps(value)}).then(() => ({json.dumps(value)}))", attr="cloudKv")
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def cloud_kv_entries(folder: Annotated[str, Field(description='cloud-kv folder name')]) -> str:
+    """List all key/value entries in a cloud-kv-plugin folder in the live generator. Read-only. Use for queue/mailbox polling; cloud_kv_get for one key."""
+    return await _kv_call(folder, "folder.entries()", attr="cloudKv")
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def cloud_kv_delete(folder: Annotated[str, Field(description='cloud-kv folder name')], key: Annotated[str, Field(description='Key inside the folder')]) -> str:
+    """Delete folder/key via cloud-kv-plugin in the live generator. Destructive and not undoable."""
+    return await _kv_call(folder, f"folder.delete({json.dumps(key)}).then(() => 'deleted')", attr="cloudKv")
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def cloud_kv_sync(code: Annotated[str | None, Field(description='Sync code to adopt; omit to read current code')] = None) -> str:
+    """Read or set the cloud-kv sync code in the live generator. The code is the identity: same code = same cloud data across devices. Setting a code switches identity; existing data under the old code is not moved. Requires start on a generator importing cloud-kv-plugin."""
+    if not SESSION.running:
+        return _err("No live session. Call start first.")
+    call = f"root.cloudKv.setSyncCode({json.dumps(code)})" if code else "root.cloudKv.syncCode()"
+    js = f"""async () => {{
+            if (typeof root === 'undefined' || !root.cloudKv) return {{ok:false, error:'root.cloudKv missing'}};
+            return {{ok:true, sync_code: {call}}};
+            }}"""
+    result = await SESSION.evaluate(js, frame="preview")
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        return json.dumps(result["result"], ensure_ascii=False, indent=2, default=str)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def editable_set(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], text: Annotated[str, Field(description='Text to store under the stable name')], edit_key: Annotated[str | None, Field(description='Edit key returned on first creation; required to replace later')] = None) -> str:
@@ -4244,7 +4282,7 @@ TOOL_GROUPS = [
     ("Sync & save", "init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo generator_release_prepare generator_release_status generator_release_confirm list_src_live read_src_live write_src_live move_src_live"),
     ("UI automation", "eval_js snapshot shot batch generator_test generator_check click hover type_text press wait set_viewport"),
     ("Perchance AI", "generate_image generate_text"),
-    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
+    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys cloud_kv_get cloud_kv_set cloud_kv_entries cloud_kv_delete cloud_kv_sync editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "set_meta brand_generator brand_my_generators brand_setup upload_public upload_perchance delete_upload help_tools"),
     ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),
 ]

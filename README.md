@@ -19,7 +19,7 @@ Edit it on disk with structure-aware tools.
 Push it live. Save it for real. Generate images and text with Perchance’s own AI.  
 Then undo everything if you change your mind.
 
-**116 tools. Python. stdio.**  
+**121 tools. Python. stdio.**  
 Files on disk are the source of truth — not chat history.
 
 Built for long agent sessions that don’t lose context.
@@ -154,8 +154,8 @@ it requires a running browser session and is not available in read-only/core.
 ```bash
 python server.py --read-only     # 11 read-only tools
 python server.py --profile=core  # 18 tools
-python server.py --profile=live  # 50 tools (default)
-python server.py --profile=full  # 116 tools, all legacy/admin/plugin tools
+python server.py --profile=live  # 52 tools (default)
+python server.py --profile=full  # 121 tools, all legacy/admin/plugin tools
 ```
 
 `eval_js` is opt-in even in live/full: set `PERCH_ALLOW_EVAL=1` in the server env to enable arbitrary JS in the authenticated editor page.
