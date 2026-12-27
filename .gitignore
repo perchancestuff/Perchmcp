@@ -8,6 +8,7 @@ build/
 .perchance-browser/
 *.png
 !assets/banner.png
+!assets/brand/*.png
 .pytest_cache/
 .ruff_cache/
 .env
