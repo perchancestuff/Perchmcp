@@ -1788,7 +1788,7 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
         if st.get("len",0)>before and st.get("len")==last and not st.get("btnDisabled"):
             stable+=1
             if stable>=3:
-                return _ok(reply=st.get("fresh","").strip(), seconds=round(time.time()-t0),
+                return _ok(reply=st.get("fresh","").strip().removeprefix(prompt.strip()).strip(), seconds=round(time.time()-t0),
                            saved=False, note="Draft only. Review, then save_live to keep.")
         else:
             stable=0
