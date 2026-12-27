@@ -3080,8 +3080,8 @@ async def set_meta(name: Annotated[str, Field(description='Generator name, the <
 _BRAND_DEFAULTS = {
     "brand": "Forge",
     "tags": "forge, perchmcp",
-    "image": "https://raw.githubusercontent.com/perchancestuff/Perchmcp/main/assets/brand/github-social-1280x640.png",
-    "icon": "https://raw.githubusercontent.com/perchancestuff/Perchmcp/main/assets/brand/app-icon.png",
+    "image": "https://user.uploads.dev/file/eade9a0f3a1c65e03e80a13ff901c3e4.png",
+    "icon": "https://user.uploads.dev/file/aa554d3184d2db32228fa5c06bbe00bb.png",
     "powered_by": "Perchmcp",
 }
 
@@ -3156,6 +3156,8 @@ async def brand_setup(brand: Annotated[str, Field(description='Your brand name, 
         for k in ("image", "icon"):
             if k in updates and not updates[k].startswith("https://"):
                 return _err(f"{k} must be an https URL", **{k: updates[k]})
+        if "icon" in updates and "uploads.dev/file/" not in updates["icon"]:
+            return _err("icon must be uploaded via perchance.org/upload (user.uploads.dev/file/...png); external URLs are rejected by Perchance", icon=updates["icon"])
         saved = {}
         try:
             saved = json.loads(path.read_text())
@@ -3172,6 +3174,8 @@ async def brand_generator(name: Annotated[str, Field(description='Generator name
     """Apply Forge/Perchmcp branding to a generator $meta: title, description with attribution, forge+perchmcp tags, brand share image and icon. Local workspace edit unless publish=true (start + panes-only push + save). dry_run reports the plan. Not set_meta (raw fields); not rename_generator."""
     try:
         plan = await _brand_plan(name, title, description, tags, image, icon)
+        if "uploads.dev/file/" not in plan["icon"]:
+            return _err("icon must be a user.uploads.dev/file/... URL (upload via perchance.org/upload or upload_perchance); Perchance rejects external icon URLs", name=name, icon=plan["icon"])
         if dry_run:
             return _ok(name=name, dry_run=True, plan=plan)
         applied = json.loads(await set_meta(name, **plan))
