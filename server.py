@@ -1129,7 +1129,7 @@ async def push_src(name: Annotated[str, Field(description='Generator name, the <
             return _err(f"Draft for '{name}' is dirty ({_dirty_msg(name)}); a failed push may have partially applied. Reconcile with force=true after diff_src/pull, or save_live force=true to accept the draft as-is. A src-only push does not clear a panes-dirty flag.", draft_dirty=True)
         return await _push_src_impl(name, dry_run, delete, save, check_baseline=not overwrite_remote)
 
-async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=None, delete_allowlist=None, check_baseline=False) -> str:
+async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=None, delete_allowlist=None, check_baseline=False, history_snap_dir=None) -> str:
     """Sync local .perchance-workspace/<name>/src/ up to the generator.
 
     Diffs local files against the saved srcManifest (browser-free):
@@ -1210,15 +1210,17 @@ async def _push_src_impl(name, dry_run=True, delete=False, save=True, payload=No
                     f"(running={SESSION.running}, generator={SESSION.generator_name}). "
                     f"Call start first.", plan=plan)
     _snap=None
-    if changed or apply_deletes:
+    if adds or changed or apply_deletes:
         import time as _t
-        _snap=_gen_dir(name)/".history"/f"src-pre-push-{int(_t.time())}"
+        _snap=(Path(history_snap_dir)/"src") if history_snap_dir else _gen_dir(name)/".history"/f"src-pre-push-{int(_t.time())}"
         for _path in changed+apply_deletes:
+            if _path.startswith("/") or ".." in _path.split("/"): return _err(f"unsafe remote src path, refusing snapshot: {_path}", plan=plan)
             _got=await API.fetch_src_file(name,_path)
             if not _got.get("ok"): return _err(f"could not snapshot remote src/{_path}; refusing to overwrite", plan=plan)
-            if _path.startswith("/") or ".." in _path.split("/"): return _err(f"unsafe remote src path, refusing snapshot: {_path}", plan=plan)
-            _dest=_snap/_path; _dest.parent.mkdir(parents=True,exist_ok=True)
+            _dest=_snap/"files"/_path; _dest.parent.mkdir(parents=True,exist_ok=True)
             _dest.write_bytes(base64.b64decode(_got["content_b64"]) if _got.get("binary") else (_got.get("content") or "").encode())
+        _snap.mkdir(parents=True,exist_ok=True)
+        (_snap/"manifest.json").write_text(json.dumps({"adds":adds,"changed":changed,"deletes":apply_deletes}),encoding="utf-8")
     results: dict[str, Any] = {}
     for path in adds + changed:
         results[path] = await EDITOR.write_src_live(
@@ -1438,7 +1440,7 @@ async def _push_all_impl(name, dry_run=True, delete=False, force=False, panes_on
     # then exactly one save for both.
     (gen_dir / "src").mkdir(parents=True, exist_ok=True)
     src_res = json.loads(await _push_src_impl(name, dry_run=False, delete=delete,
-                                        save=False, payload=payload, delete_allowlist=[d[4:] if d.startswith('src/') else d for d in delete_allowlist] if delete_allowlist is not None else None)) if src_work else {
+                                        save=False, payload=payload, delete_allowlist=[d[4:] if d.startswith('src/') else d for d in delete_allowlist] if delete_allowlist is not None else None, history_snap_dir=str(gen_dir / ".history" / snap["id"]))) if src_work else {
         "ok": True, "applied": False}
     if not src_res.get("ok"):
         _mark_dirty(name, "src", "push_src failed inside push_all")
@@ -1546,6 +1548,44 @@ async def undo(name: Annotated[str, Field(description='Generator name, the <name
     async with _push_lock(name):
         return await _undo_impl(name, steps, dry_run)
 
+
+def _load_src_manifest(snap_dir):
+    try:
+        m=json.loads((snap_dir/"src"/"manifest.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    out={k:list(m.get(k) or []) for k in ("adds","changed","deletes")}
+    for paths in out.values():
+        for path in paths:
+            if not isinstance(path,str) or path.startswith("/") or ".." in path.split("/"):
+                raise ValueError(f"unsafe src path in snapshot manifest: {path!r}")
+    return out
+
+def _restore_src_workspace(gen_dir, snap_dir, manifest):
+    restored=[]; removed=[]
+    for path in manifest["changed"]+manifest["deletes"]:
+        src=snap_dir/"src"/"files"/path
+        if not src.is_file(): raise FileNotFoundError(f"snapshot src file missing: {path}")
+        dest=gen_dir/"src"/path; dest.parent.mkdir(parents=True,exist_ok=True)
+        dest.write_bytes(src.read_bytes()); restored.append(path)
+    for path in manifest["adds"]:
+        dest=gen_dir/"src"/path
+        if dest.is_file(): dest.unlink()
+        removed.append(path)
+    return {"restored":restored,"removed":removed}
+
+def _capture_src_inverse(gen_dir, pre_dir, manifest):
+    inv={"adds":list(manifest["deletes"]),"changed":[],"deletes":[]}
+    for path in manifest["adds"]+manifest["changed"]:
+        cur=gen_dir/"src"/path
+        if cur.is_file():
+            dest=pre_dir/"src"/"files"/path; dest.parent.mkdir(parents=True,exist_ok=True)
+            dest.write_bytes(cur.read_bytes()); inv["changed"].append(path)
+    if inv["adds"] or inv["changed"]:
+        (pre_dir/"src").mkdir(parents=True,exist_ok=True)
+        (pre_dir/"src"/"manifest.json").write_text(json.dumps(inv),encoding="utf-8")
+    return inv
+
 async def _undo_impl(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], steps: Annotated[int, Field(description='How many snapshots back to restore; 1 is the most recent pre-push state')] = 1, dry_run: Annotated[bool, Field(description='Report the restore diff and remote divergence without writing anything; set false to apply')] = True) -> str:
     """Ctrl+Z for agent edits: restore panes from a pre-push snapshot. dry_run=true (default) only reports the diff and whether the remote diverged (browser edit since last push); nothing is written.
 
@@ -1553,7 +1593,7 @@ async def _undo_impl(name: Annotated[str, Field(description='Generator name, the
     restores the chosen snapshot into the workspace, and if a live
     session is on this generator, pushes and saves it with the usual
     hash verification. Without a live session only the workspace is
-    restored; start + push_all applies it. Src files are not restored.
+    restored; start + push_all applies it. Src files recorded in the snapshot manifest are restored too.
      Restores a snapshot. Not history, which only lists them."""
     snaps = WORKSPACE.list_history(name)
     if not snaps:
@@ -1567,13 +1607,14 @@ async def _undo_impl(name: Annotated[str, Field(description='Generator name, the
     snap_dir = gen_dir / ".history" / target["id"]
     tgt_m = (snap_dir / "main.pjs").read_text(encoding="utf-8")
     tgt_o = (snap_dir / "index.html").read_text(encoding="utf-8")
+    src_manifest = _load_src_manifest(snap_dir)
     remote = await API.fetch_generator(name)
     rem_m = (remote.get("modelText") or "") if remote.get("ok") else None
     rem_o = (remote.get("outputTemplate") or "") if remote.get("ok") else None
     diverged = rem_m is not None and (rem_m, rem_o) != (cur_m, cur_o) and (rem_m, rem_o) != (tgt_m, tgt_o)
     if dry_run:
         return _ok(name=name, dry_run=True, would_restore=target["id"],
-               model_changed=cur_m != tgt_m, output_changed=cur_o != tgt_o,
+               model_changed=cur_m != tgt_m, output_changed=cur_o != tgt_o, src_restore=src_manifest,
                model_diff=WORKSPACE.diff_lines(cur_m, tgt_m)[:200],
                output_diff=WORKSPACE.diff_lines(cur_o, tgt_o)[:200],
                remote_diverged=diverged,
@@ -1582,14 +1623,38 @@ async def _undo_impl(name: Annotated[str, Field(description='Generator name, the
     if diverged and SESSION.running and SESSION.generator_name == name:
         return _err("Remote changed since last push (browser edit?); undo would overwrite it. Nothing restored.", remote_diverged=True, model_diff=WORKSPACE.diff_lines(rem_m, tgt_m)[:200], output_diff=WORKSPACE.diff_lines(rem_o, tgt_o)[:200])
     pre = WORKSPACE.snapshot_history(name, cur_m, cur_o, "pre-undo")
+    if src_manifest:
+        _capture_src_inverse(gen_dir, gen_dir / ".history" / pre["id"], src_manifest)
     restored = WORKSPACE.restore_history(name, target["id"])
+    src_restored = _restore_src_workspace(gen_dir, snap_dir, src_manifest) if src_manifest else None
     if SESSION.running and SESSION.generator_name == name:
+        if src_manifest:
+            src_results={}
+            for path in src_manifest["changed"]+src_manifest["deletes"]:
+                data=(snap_dir/"src"/"files"/path).read_bytes()
+                src_results[path]=await EDITOR.write_src_live(path, content_b64=base64.b64encode(data).decode(), save=False)
+            for path in src_manifest["adds"]:
+                src_results[path]=await EDITOR.delete_src_live(path, save=False)
+            failed={k:v for k,v in src_results.items() if not v.get("ok")}
+            if failed:
+                _mark_dirty(name, "src", "undo src restore partially failed")
+                return _err("Workspace restored but live src restore failed; NOT saved. Draft dirty, reconcile with push_all force=true.", restored=restored, src_restored=src_restored, pre_undo_snapshot=pre["id"], failed=failed)
         pushed = json.loads(await _push_all_impl(name, dry_run=False, force=True, panes_only=True))
+        if src_manifest and pushed.get("ok") and pushed.get("verified"):
+            after=await API.list_src(name); after_files=after.get("files") or {}
+            bad=[p for p in src_manifest["adds"] if p in after_files]
+            for path in src_manifest["changed"]+src_manifest["deletes"]:
+                want=hashlib.sha256((snap_dir/"src"/"files"/path).read_bytes()).hexdigest()
+                got=await API.fetch_src_file(name,path)
+                if not got.get("ok") or got.get("sha256")!=want: bad.append(path)
+            if bad:
+                _mark_dirty(name, "src", "undo src verification failed")
+                return _err("Undo applied and saved but src verification failed; re-pull or diff_src.", restored=restored, src_restored=src_restored, pre_undo_snapshot=pre["id"], pushed=pushed, src_unverified=bad)
         if not pushed.get("ok") or not pushed.get("verified"):
-            return _err("Workspace restored but pane push failed; remote unchanged or partly written, check pushed.", restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)
-        return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=pushed)
-    return _ok(name=name, restored=restored, pre_undo_snapshot=pre["id"], pushed=False,
-               note="Workspace restored only. start on this generator, then push_all(dry_run=false) to apply.")
+            return _err("Workspace restored but pane push failed; remote unchanged or partly written, check pushed.", restored=restored, src_restored=src_restored, pre_undo_snapshot=pre["id"], pushed=pushed)
+        return _ok(name=name, restored=restored, src_restored=src_restored, pre_undo_snapshot=pre["id"], pushed=pushed)
+    return _ok(name=name, restored=restored, src_restored=src_restored, pre_undo_snapshot=pre["id"], pushed=False,
+               note="Workspace restored only. start on this generator, then push_all(dry_run=false, delete=true) to apply (delete removes src files the undo took back).")
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def save_live(force: Annotated[bool, Field(description='Save even if draft is dirty from a failed push, accepting it as-is')] = False) -> str:

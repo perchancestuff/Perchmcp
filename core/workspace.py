@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import os
 import json
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -224,16 +225,14 @@ class Workspace:
         def snap_key(p: Path):
             head, _, tail = p.name.rpartition("-")
             return (head, int(tail)) if tail.isdigit() and len(head) == 15 else (p.name, 0)
-        snaps = sorted((p for p in base.iterdir() if p.is_dir() and not p.is_symlink()), key=snap_key)
+        snaps = sorted((p for p in base.iterdir() if p.is_dir() and not p.is_symlink()
+                        and (p / "main.pjs").is_file() and (p / "index.html").is_file()), key=snap_key)
         for old in snaps[:-20]:
-            for f in old.iterdir():
-                if f.is_dir() and not f.is_symlink():
-                    continue
-                f.unlink()
-            try:
-                old.rmdir()
-            except OSError:
-                pass
+            shutil.rmtree(old, ignore_errors=True)
+        src_snaps = sorted((p for p in base.iterdir() if p.is_dir() and not p.is_symlink()
+                            and p.name.startswith("src-pre-push-")), key=lambda p: p.name)
+        for old in src_snaps[:-20]:
+            shutil.rmtree(old, ignore_errors=True)
         return meta
 
     def list_history(self, name: str) -> list[dict[str, Any]]:
