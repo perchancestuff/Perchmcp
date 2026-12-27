@@ -3085,19 +3085,35 @@ _BRAND_DEFAULTS = {
     "powered_by": "Perchmcp",
 }
 
+def _brand_value_ok(v):
+    return isinstance(v, str) and bool(v.strip()) and not any(c in v for c in "\n\r{}[]") and all(ord(c) >= 32 for c in v)
+
+def _brand_tags_ok(v):
+    return _brand_value_ok(v) and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]*", t.strip()) for t in v.split(",") if t.strip())
+
+def _icon_ok(url):
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(url)
+    except Exception:
+        return False
+    return (u.scheme == "https" and u.hostname == "user.uploads.dev"
+            and u.path.startswith("/file/")
+            and u.path.lower().endswith((".png", ".jpg", ".jpeg")))
+
 def _brand_config():
     """Branding config: defaults < workspace brand.json < PERCH_BRAND_* env."""
     cfg = dict(_BRAND_DEFAULTS)
     try:
         saved = json.loads((WORKSPACE.root / "brand.json").read_text())
         if isinstance(saved, dict):
-            cfg.update({k: v for k, v in saved.items() if k in cfg and isinstance(v, str)})
+            cfg.update({k: v for k, v in saved.items() if k in cfg and _brand_value_ok(v)})
     except Exception:
         pass
     for key, env in (("brand", "PERCH_BRAND_NAME"), ("tags", "PERCH_BRAND_TAGS"),
                      ("image", "PERCH_BRAND_IMAGE"), ("icon", "PERCH_BRAND_ICON"),
                      ("powered_by", "PERCH_BRAND_POWERED_BY")):
-        if os.environ.get(env):
+        if os.environ.get(env) and _brand_value_ok(os.environ[env]):
             cfg[key] = os.environ[env]
     return cfg
 
@@ -3123,6 +3139,11 @@ async def _brand_plan(name, title="", description="", tags="", image="", icon=""
         await API.pull(name, WORKSPACE.root)
     cur = _existing_meta(name)
     cfg = _brand_config()
+    for _label, _v in (("title", title), ("description", description)):
+        if _v.strip() and not _brand_value_ok(_v):
+            raise ValueError(f"{_label} contains newline/DSL syntax; refusing to write to main.pjs")
+    if tags.strip() and not _brand_tags_ok(tags):
+        raise ValueError("tags must be comma-separated plain words; refusing DSL syntax")
     _acro = {"crm": "CRM", "ai": "AI", "api": "API", "ui": "UI", "kv": "KV"}
     title = title.strip() or cur.get("title") or " ".join(_acro.get(w, w.capitalize()) for w in name.split("-"))
     description = description.strip() or cur.get("description", "")
@@ -3153,10 +3174,15 @@ async def brand_setup(brand: Annotated[str, Field(description='Your brand name, 
                     ("icon", icon), ("powered_by", powered_by)) if v.strip()}
         if show or not updates:
             return _ok(config=_brand_config(), saved=path.is_file(), path=str(path))
+        for k, v in updates.items():
+            if not _brand_value_ok(v):
+                return _err(f"{k} contains newline/DSL syntax", **{k: v})
+        if "tags" in updates and not _brand_tags_ok(updates["tags"]):
+            return _err("tags must be comma-separated plain words", tags=updates["tags"])
         for k in ("image", "icon"):
             if k in updates and not updates[k].startswith("https://"):
                 return _err(f"{k} must be an https URL", **{k: updates[k]})
-        if "icon" in updates and "uploads.dev/file/" not in updates["icon"]:
+        if "icon" in updates and not _icon_ok(updates["icon"]):
             return _err("icon must be uploaded via perchance.org/upload (user.uploads.dev/file/...png); external URLs are rejected by Perchance", icon=updates["icon"])
         saved = {}
         try:
@@ -3174,7 +3200,7 @@ async def brand_generator(name: Annotated[str, Field(description='Generator name
     """Apply Forge/Perchmcp branding to a generator $meta: title, description with attribution, forge+perchmcp tags, brand share image and icon. Local workspace edit unless publish=true (start + panes-only push + save). dry_run reports the plan. Not set_meta (raw fields); not rename_generator."""
     try:
         plan = await _brand_plan(name, title, description, tags, image, icon)
-        if "uploads.dev/file/" not in plan["icon"]:
+        if not _icon_ok(plan["icon"]):
             return _err("icon must be a user.uploads.dev/file/... URL (upload via perchance.org/upload or upload_perchance); Perchance rejects external icon URLs", name=name, icon=plan["icon"])
         if dry_run:
             return _ok(name=name, dry_run=True, plan=plan)
@@ -3183,17 +3209,35 @@ async def brand_generator(name: Annotated[str, Field(description='Generator name
             return json.dumps(applied, ensure_ascii=False, indent=2)
         if not publish:
             return _ok(name=name, plan=plan, applied=applied, note="local only; publish=true or push_all to publish")
-        _SESSION_EPOCH[0] += 1  # page context change invalidates check evidence
-        started = await SESSION.open_generator(name)
-        if not started.get("ok"):
-            return _err("branding applied locally but start failed", name=name, plan=plan, start=started)
-        pushed = json.loads(await push_all(name, dry_run=False, force=force, panes_only=True))
-        return _ok(name=name, plan=plan, published=bool(pushed.get("ok")), pushed=pushed)
+        async with _SESSION_LOCK:
+            _cur = SESSION.generator_name
+            if SESSION.running and _cur and _cur != name and _is_dirty(_cur):
+                return _err(f"live session on '{_cur}' has unsaved/dirty draft; refusing to navigate away", name=name, current=_cur)
+            if force:
+                _pre = json.loads(await _push_all_impl(name, True, False, False, True))
+                _div = ((_pre.get("plan") or {}).get("remote_diverged")) or []
+                _bad = [d for d in _div if d.get("kind") != "baseline"]
+                if _bad:
+                    return _err("force only overrides a missing pull baseline, not remote content divergence; pull/diff first", name=name, remote_diverged=_div)
+            _SESSION_EPOCH[0] += 1  # page context change invalidates check evidence
+            started = await SESSION.open_generator(name)
+            if not started.get("ok"):
+                return _err("branding applied locally but start failed", name=name, plan=plan, start=started)
+            async with _push_lock(name):
+                if _is_dirty(name) and not force:
+                    pushed = {"ok": False, "error": f"draft dirty ({_dirty_msg(name)}); reconcile first"}
+                else:
+                    pushed = json.loads(await _push_all_impl(name, False, False, force, True))
+        if not pushed.get("ok"):
+            return _err(pushed.get("error") or "publish failed", name=name, plan=plan,
+                        published=False, pushed=pushed, snapshot=pushed.get("history_snapshot"))
+        return _ok(name=name, plan=plan, published=True, pushed=pushed,
+                   snapshot=pushed.get("history_snapshot"))
     except Exception as e:
         return _err(str(e), name=name)
 
 @mcp.tool()
-async def brand_my_generators(filter: Annotated[str, Field(description='Substring matched against local workspace generator names (MCP-managed only)')] = "forge", publish: Annotated[bool, Field(description='Publish each after branding (start + panes-only push + save)')] = False, dry_run: Annotated[bool, Field(description='Report plans without writing (default)')] = True, exclude: Annotated[str, Field(description='Comma-separated generator names to skip')] = "", force: Annotated[bool, Field(description='Force publish pushes even if remote diverged')] = False, ctx: Context = None) -> str:
+async def brand_my_generators(filter: Annotated[str, Field(description='Substring matched against local workspace generator names (MCP-managed only)')] = "forge", publish: Annotated[bool, Field(description='Publish each after branding (start + panes-only push + save)')] = False, dry_run: Annotated[bool, Field(description='Report plans without writing (default)')] = True, exclude: Annotated[str, Field(description='Comma-separated generator names to skip')] = "", force: Annotated[bool, Field(description='Force publish only past a missing pull baseline; remote content divergence still refused')] = False, ctx: Context = None) -> str:
     """Brand every MCP-managed generator in the local workspace matching filter, via brand_generator. Workspace-scoped on purpose: generators never pulled/created through this MCP are untouched. dry_run defaults true; set dry_run=false to apply, publish=true to also push+save each."""
     try:
         skip = {x.strip() for x in exclude.split(",") if x.strip()}
@@ -3215,8 +3259,16 @@ async def brand_my_generators(filter: Annotated[str, Field(description='Substrin
                 pass
         if publish and SESSION.running:
             await stop()
-        return _ok(filter=filter, dry_run=dry_run, publish=publish, count=len(names),
-                   branded=[n for n, r in results.items() if r.get("ok")], results=results)
+        _failed = [n for n, r in results.items() if not r.get("ok")]
+        return json.dumps({
+            "ok": not _failed, "filter": filter, "dry_run": dry_run, "publish": publish,
+            "count": len(names), "names": names,
+            "will_write": [] if dry_run else names,
+            "branded": [n for n, r in results.items() if r.get("ok")],
+            "published": [n for n, r in results.items() if r.get("published")],
+            "failed": _failed,
+            "snapshots": {n: r.get("snapshot") for n, r in results.items() if r.get("snapshot")},
+            "results": results}, ensure_ascii=False, indent=2)
     except Exception as e:
         return _err(str(e), filter=filter)
 
