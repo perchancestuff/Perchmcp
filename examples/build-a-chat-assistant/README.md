@@ -29,6 +29,11 @@ Looked finished. Wasn't.
    Over 3000 chars renders as a downloadable pasted-text.txt card,
    full text still goes to the model and saved history.
 
+9. **Literal [[ ]] in HTML pane parsed as DSL**
+   Placeholder text `[[image: prompt]]` errored: Perchance evaluates
+   bracket expressions in HTML before JS runs. HTML uses `&#91;`
+   entities, JS builds brackets with `String.fromCharCode(91,91)`.
+
 ## The fix loop
 
 analyze -> plugin_inspect (kv) -> write_live main.pjs -> write_live index.html

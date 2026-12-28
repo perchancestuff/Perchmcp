@@ -153,7 +153,7 @@
     <button class="icon secondary" onclick="removeImage()" style="margin-left:auto">✕</button>
   </div>
   <div class="input-wrapper">
-    <textarea id="userInput" placeholder="Message the AI... (Markdown, Math, [[image: prompt]], Vision)" rows="1"
+    <textarea id="userInput" placeholder="Message the AI... (Markdown, Math, &#91;&#91;image: prompt&#93;&#93;, Vision)" rows="1"
       onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); send()}"></textarea>
     <div class="actions">
       <button class="secondary" onclick="startVoice()" title="Voice">🎤</button>
@@ -360,7 +360,7 @@
     const mathHint = "You can use Markdown and LaTeX math (" +
       BS + "( ... " + BS + ") or " + BS + "[ ... " + BS + "]).\n";
     return persona + "\n" + styleNote + "\n\n" + mathHint +
-      "To generate an image, write exactly: [[image: detailed description]]\n\n" +
+      "To generate an image, write exactly: " + String.fromCharCode(91,91) + "image: detailed description" + String.fromCharCode(93,93) + "\n\n" +
       "MESSAGES:\n" + log.join("\n\n") + "\n\nTASK: " + task;
   }
 
