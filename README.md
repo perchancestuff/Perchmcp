@@ -270,6 +270,8 @@ A full TTS reader (Kokoro, Pocket, Piper, voice cloning, audiobooks) upgraded to
 
 **[Forge Bridge](https://perchance.org/forge-bridge)** — queue jobs from your phone (generator check with live stage progress, audit, AI Helper draft) and run them on your own machine through perch. Watcher script and setup in [`examples/forge-bridge`](examples/forge-bridge).
 
+**[Forge Assistant](https://perchance.org/forge-assistant)** — chat app with Markdown, KaTeX, inline image generation, vision, and persistent memory, built end to end through perch. Worked example with the bugs and fixes in [`examples/build-a-chat-assistant`](examples/build-a-chat-assistant), including a 308-rule design audit (23/33 to 30/33) and a baseline-divergence push refusal that caught a real overwrite.
+
 ---
 
 
