@@ -267,6 +267,9 @@ A full TTS reader (Kokoro, Pocket, Piper, voice cloning, audiobooks) upgraded to
 
 **Forge suite** — 12 generators (sudoku, chess, checkers, backgammon, solitaire, calendar, contacts, tasks, CRM, wiki, template, staging) created, synced, and branded entirely through perch; `brand_my_generators` republishes the whole set in ~26 seconds.
 
+
+**[Forge Bridge](https://perchance.org/forge-bridge)** — queue jobs from your phone (generator check with live stage progress, audit, AI Helper draft) and run them on your own machine through perch. Watcher script and setup in [`examples/forge-bridge`](examples/forge-bridge).
+
 ---
 
 
