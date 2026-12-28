@@ -4343,7 +4343,7 @@ def _doctor() -> int:
         print(f"{'ok  ' if good else 'FAIL'} {label}" + (f"  {detail}" if detail else ""))
     print(f"perch doctor  python {platform.python_version()}  {platform.system()} {platform.machine()}")
     line("python >= 3.11", sys.version_info >= (3, 11), sys.executable)
-    for pkg in ("mcp", "httpx", "playwright", "pydantic", "rich"):
+    for pkg in ("mcp", "httpx", "playwright", "pydantic", "rich", "uvicorn"):
         try:
             line(pkg, True, _md.version(pkg))
         except Exception:
@@ -4368,6 +4368,10 @@ def _doctor() -> int:
     print("\nMCP config (Claude Code / Cursor / generic):")
     print(json.dumps({"mcpServers": {"perch": {"command": cmd[0], "args": cmd[1:]}}}, indent=2))
     print("\nRead-only variant: add \"--read-only\" to args. Smaller context: \"--profile=core\".")
+    _tok = _os.environ.get("PERCH_HTTP_TOKEN")
+    print(f"\nHTTP transport: bind {'localhost' if _HTTP_HOST == '127.0.0.1' else _HTTP_HOST}:{_HTTP_PORT}  token {'set' if _tok else 'not set (loopback only)'}")
+    print("  start:  PERCH_HTTP_TOKEN=<secret> perch --http --profile=live")
+    print("  client: claude mcp add --transport http perch https://your-host.example/mcp --header \"Authorization: Bearer <secret>\"")
     print("\nAll good." if ok else "\nFix the FAIL lines above, then re-run: perch doctor")
     return 0 if ok else 1
 

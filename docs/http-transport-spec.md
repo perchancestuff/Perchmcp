@@ -4,6 +4,9 @@ Goal: perch usable from clients that cannot spawn stdio servers:
 Claude mobile/web custom connectors, RikkaHub, Egolino, remote
 Claude Code. Stdio stays default and unchanged.
 
+Status: phase 1 implemented (bearer auth covers Claude custom
+connectors via API-key header; OAuth not needed).
+
 ## CLI
 - `--http` flag, optional `--http=HOST:PORT` (default 127.0.0.1:8765)
 - Env: PERCH_HTTP=1, PERCH_HTTP_HOST, PERCH_HTTP_PORT
