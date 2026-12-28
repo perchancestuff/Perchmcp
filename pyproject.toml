@@ -27,6 +27,7 @@ perch-mcp = "server:main"
 [project.urls]
 Homepage = "https://github.com/perchancestuff/Perchmcp"
 Issues = "https://github.com/perchancestuff/Perchmcp/issues"
+Forum = "https://perchance.org/forge-forum"
 
 [build-system]
 requires = ["hatchling"]
