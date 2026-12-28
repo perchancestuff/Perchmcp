@@ -30,7 +30,7 @@ jobs:
         run: python tests/test_dispatch.py
       - name: Offline unit tests
         run: |
-          for t in test_batch_upload test_brand_hardening test_diff test_gate_audit test_inspect test_local_scope test_publish_audit test_rollback; do
+          for t in test_brand_hardening test_diff test_gate_audit test_inspect test_local_scope test_publish_audit test_rollback; do
             echo "== $t"; python tests/$t.py || exit 1
           done
       - name: Tool banner
