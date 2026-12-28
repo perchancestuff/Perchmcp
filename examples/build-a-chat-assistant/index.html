@@ -16,7 +16,7 @@
     * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    background: var(--bg); color: var(--text); height: 100vh;
+    background: var(--bg); color: var(--text); height: 100vh; height: 100dvh;
     display: flex; flex-direction: column; transition: background 0.3s, color 0.3s;
   }
   .header {
@@ -77,7 +77,7 @@
   }
   .text-file-card:hover { border-color: var(--accent); }
   .text-file-card .meta { color: var(--muted); }
-  .input-area { background: var(--surface); border-top: 1px solid var(--border); padding: 14px 20px 18px; }
+  .input-area { background: var(--surface); border-top: 1px solid var(--border); padding: 14px 20px calc(18px + env(safe-area-inset-bottom)); }
   .input-wrapper { max-width: 880px; margin: 0 auto; position: relative; }
   textarea {
     width: 100%; padding: 14px 130px 14px 16px;
@@ -107,12 +107,28 @@
     max-width: 880px; margin: 0 auto 12px; display: flex;
     gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted);
   }
+  button:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  button:active { transform: scale(0.97); }
+  @media (pointer: coarse) {
+    button.icon, .actions button { width: 44px; height: 44px; }
+    textarea { font-size: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .message { animation: none; }
+    body { transition: none; }
+    .thinking { animation: none; }
+  }
+  .thinking { color: var(--muted); animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 0.45; } 50% { opacity: 1; } }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 </style>
 
 <div class="header">
   <h1>Forge Assistant</h1>
   <div class="controls">
-    <select id="personality" onchange="onPersonalityChange()">
+    <select id="personality" aria-label="Personality" onchange="onPersonalityChange()">
       <option value="claude">Claude-style</option>
       <option value="helpful">Helpful</option>
       <option value="creative">Creative</option>
@@ -120,18 +136,19 @@
       <option value="concise">Concise</option>
       <option value="teacher">Teacher</option>
     </select>
-    <button class="icon" onclick="toggleTheme()" title="Theme">🌓</button>
-    <button class="icon" onclick="exportChat()" title="Export">💾</button>
-    <button class="icon" onclick="clearChat()" title="Clear">🗑</button>
+    <button class="icon" onclick="toggleTheme()" title="Theme" aria-label="Toggle theme">🌓</button>
+    <button class="icon" onclick="exportChat()" title="Export" aria-label="Export chat">💾</button>
+    <button class="icon" onclick="clearChat()" title="Clear" aria-label="Clear chat">🗑</button>
   </div>
 </div>
 
 <div class="chat-container" id="chat"></div>
+<div class="sr-only" role="status" aria-live="polite" id="srStatus"></div>
 
 <div class="input-area">
   <div class="settings-row">
-    <label>Image Resolution:
-      <select id="imgResolution">
+    <label>Image resolution:
+      <select id="imgResolution" aria-label="Image resolution">
         <option value="512x768">512×768</option>
         <option value="768x512">768×512</option>
         <option value="512x512">512×512</option>
@@ -139,7 +156,7 @@
       </select>
     </label>
     <label>Creativity:
-      <select id="creativity">
+      <select id="creativity" aria-label="Creativity">
         <option value="balanced">Balanced</option>
         <option value="precise">Precise</option>
         <option value="creative">Creative</option>
@@ -148,23 +165,23 @@
     </label>
   </div>
   <div class="image-preview-bar" id="imagePreviewBar">
-    <img id="imagePreview" src="">
+    <img id="imagePreview" src="" alt="" loading="lazy" width="64" height="48">
     <span style="font-size:13px; color:var(--muted)">Image ready for vision</span>
     <button class="icon secondary" onclick="removeImage()" style="margin-left:auto">✕</button>
   </div>
   <div class="input-wrapper">
-    <textarea id="userInput" placeholder="Message the AI..." rows="1"
+    <textarea id="userInput" aria-label="Message" placeholder="Message the AI..." rows="1"
       onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); send()}"></textarea>
     <div class="actions">
-      <button class="secondary" onclick="startVoice()" title="Voice">🎤</button>
-      <button class="secondary" onclick="document.getElementById('fileInput').click()" title="Attach image">📎</button>
-      <button id="sendBtn" onclick="send()">↑</button>
+      <button class="secondary" onclick="startVoice()" title="Voice" aria-label="Voice input">🎤</button>
+      <button class="secondary" onclick="document.getElementById('fileInput').click()" title="Attach image" aria-label="Attach image">📎</button>
+      <button id="sendBtn" onclick="send()" aria-label="Send message">↑</button>
     </div>
   </div>
-  <div class="hint">Markdown • KaTeX • Inline Image Gen • Vision • Streaming • Persistent Memory • Dark Mode</div>
+  <div class="hint">Markdown • KaTeX • Image gen • Vision • Streaming • Dark mode<br>Privacy: chats are saved in this browser only, clear anytime with the trash button</div>
 </div>
 
-<input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="handleImage(event)">
+<input type="file" id="fileInput" aria-label="Attach image" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="handleImage(event)">
 
 <script>
   const BS = String.fromCharCode(92);
@@ -299,6 +316,7 @@
   }
 
   function clearChat() {
+    if (messages.length && !confirm("Clear this chat? Export first if you want to keep it.")) return;
     document.getElementById("chat").innerHTML = "";
     messages = []; summary = "";
     removeImage(); saveChat();
@@ -383,6 +401,7 @@
     }
     messages.push("User: " + (userMsg || "[User uploaded an image]"));
     const bubble = addMessage("ai", "Thinking...", false);
+    bubble.classList.add("thinking");
     try {
       let instruction;
       if (currentImageBlob) {
@@ -400,15 +419,17 @@
           document.getElementById("chat").scrollTop = document.getElementById("chat").scrollHeight;
         }
       });
+      bubble.classList.remove("thinking");
       const finalText = result.text.trim();
       bubble.innerHTML = renderMarkdown(finalText);
       processMathAndImages(bubble, true);
       messages.push("AI: " + finalText);
+      document.getElementById("srStatus").textContent = "Reply received";
       removeImage();
       await saveChat();
       maybeCompact();
     } catch (err) {
-      bubble.textContent = "Sorry, something went wrong.";
+      bubble.textContent = "That reply failed. Check your connection and send again.";
       console.error(err);
     } finally {
       isStreaming = false;
