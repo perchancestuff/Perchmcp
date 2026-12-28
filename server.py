@@ -1768,7 +1768,8 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
       const btn=document.getElementById('aiAgentSendBtn');
       if(!ta||!btn) return {ok:false,why:'AI Helper panel not found (not in edit mode?)'};
       if(btn.disabled) return {ok:false,why:'AI Helper is busy with a previous request'};
-      const before=(document.getElementById('aiAgentMsgsEl')?.innerText||'').length;
+      const msgs=document.getElementById('aiAgentMsgsEl');
+      const before=msgs ? msgs.children.length : 0;
       ta.focus(); ta.value=%s;
       ta.dispatchEvent(new Event('input',{bubbles:true}));
       ta.dispatchEvent(new Event('change',{bubbles:true}));
@@ -1781,37 +1782,64 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
     if not sent.get("ok") or not res.get("ok"):
         return _err(res.get("why") or sent.get("error") or "could not send to AI Helper")
     before = res["before"]
+    # Parse by DOM, not text: .aa-fold = thinking/tool folds, .aa-md = reply,
+    # plain divs = status lines ("waiting for a free slot...", "starting...").
     poll_js = """
     (() => {
-      const t=document.getElementById('aiAgentMsgsEl')?.innerText||'';
-      const btn=document.getElementById('aiAgentSendBtn');
-      const q=(document.getElementById('aiAgentQueueRowEl')?.innerText||'').trim();
-      return {len:t.length, fresh:t.slice(%d).slice(0,12000),
-              btnDisabled:!!btn?.disabled, queue:q};
+      const msgs=document.getElementById('aiAgentMsgsEl');
+      const kids=msgs ? [...msgs.children].slice(%d) : [];
+      let reply=[], thinking=[], status=[];
+      for (const k of kids) {
+        if (k.classList?.contains('aa-fold')) {
+          const lab=(k.querySelector('.aa-lab')?.innerText||'').trim();
+          const body=(k.querySelector('.aa-body')?.innerText||'').trim();
+          if (lab.includes('thinking')) { if (body) thinking.push(body); }
+          else if (lab || body) reply.push((lab+'\\n'+body).trim());
+        } else if (k.classList?.contains('aa-md')) {
+          const t=(k.innerText||'').trim(); if (t) reply.push(t);
+        } else {
+          const t=(k.innerText||'').trim();
+          if (t && !k.querySelector('.aa-md,.aa-fold')) status.push(t);
+          else {
+            k.querySelectorAll(':scope > .aa-md').forEach(m=>{const t=(m.innerText||'').trim(); if(t) reply.push(t);});
+          }
+        }
+      }
+      const g=id=>document.getElementById(id);
+      return {len:(msgs?.innerText||'').length,
+              reply:reply.join('\\n\\n').slice(-60000),
+              thinking:thinking.join('\\n\\n').replace(/[\\u202a-\\u202e\\u2066-\\u2069]/g,'').slice(-20000),
+              status:status.slice(-3),
+              btnDisabled:!!g('aiAgentSendBtn')?.disabled,
+              stopVis:!!g('aiAgentStopBtn')?.offsetParent,
+              queue:(g('aiAgentQueueRowEl')?.innerText||'').trim(),
+              intake:(g('aiAgentIntakeStatusEl')?.innerText||'').trim(),
+              above:(g('aiAgentAboveRowEl')?.innerText||'').trim()};
     })()
     """ % before
+    busy_status = ("waiting for a free slot", "starting", "queued")
     t0=time.time(); last=-1; stable=0; st={}
     while time.time()-t0 < timeout_s:
         await asyncio.sleep(2)
         st=(await SESSION.evaluate(poll_js, frame="page")).get("result") or {}
-        if st.get("len",0)>before and st.get("len")==last and not st.get("btnDisabled"):
+        waiting = any(s.lower().startswith(busy_status) for s in st.get("status", [])) \
+            and not st.get("reply")
+        busy = st.get("btnDisabled") or st.get("stopVis") or st.get("queue") or waiting
+        if st.get("len",0)>0 and st.get("len")==last and not busy \
+                and (st.get("reply") or st.get("thinking")):
             stable+=1
             if stable>=3:
-                raw=st.get("fresh","").strip().removeprefix(prompt.strip()).strip()
-                thinking=""
-                if "💭" in raw:
-                    head,sep,tail=raw.partition("\n\n")
-                    if sep and "💭" in head:
-                        thinking=head.split("💭",1)[1].strip()
-                        thinking=thinking.removeprefix("thinking").strip()
-                        raw=tail.strip()
-                return _ok(reply=raw, thinking=thinking, seconds=round(time.time()-t0),
-                           saved=False, note="Draft only. Review, then save_live to keep.")
+                out = dict(reply=st.get("reply",""), thinking=st.get("thinking",""),
+                           seconds=round(time.time()-t0), saved=False,
+                           note="Draft only. Review, then save_live to keep.")
+                if st.get("above"): out["panel_warnings"] = st["above"]
+                return _ok(**out)
         else:
             stable=0
         last=st.get("len",-1)
     return _err(f"AI Helper did not settle within {timeout_s}s",
-                partial=(st.get("fresh","") or "")[-4000:], saved=False)
+                partial=(st.get("reply") or "")[-4000:],
+                status=st.get("status", []), queue=st.get("queue",""), saved=False)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
