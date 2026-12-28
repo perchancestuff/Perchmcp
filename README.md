@@ -266,7 +266,7 @@ connectors, or any remote MCP client, serve perch over HTTP instead:
 - Behind a tunnel/reverse proxy with a public hostname, set
   `PERCH_HTTP_ALLOWED_HOSTS=your-host.example` so host validation passes.
 
-Expose it with a tunnel (Cloudflare Tunnel, Tailscale Funnel, ngrok), then
+On Termux, `scripts/perch-http.sh` does token + Cloudflare quick tunnel + allowed-hosts in one command and prints the connector URL. Otherwise expose it with a tunnel (Cloudflare Tunnel, Tailscale Funnel, ngrok), then
 add it in Claude under **Settings → Connectors → Add custom connector**:
 paste `https://your-host.example/mcp`, choose **API key**, send as
 **Authorization: Bearer**, and enter the token. The same URL + header works
