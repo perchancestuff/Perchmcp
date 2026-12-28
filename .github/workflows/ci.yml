@@ -35,9 +35,9 @@ jobs:
       - name: test_gate_audit
         run: python tests/test_gate_audit.py
       - name: test_inspect
-        run: python tests/test_inspect.py
+        run: python -m pytest tests/test_inspect.py -q
       - name: test_local_scope
-        run: python tests/test_local_scope.py
+        run: python -m pytest tests/test_local_scope.py -q
       - name: test_publish_audit
         run: python tests/test_publish_audit.py
       - name: test_rollback
