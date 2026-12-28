@@ -31,8 +31,8 @@ Looked finished. Wasn't.
 
 9. **Literal [[ ]] in HTML pane parsed as DSL**
    Placeholder text `[[image: prompt]]` errored: Perchance evaluates
-   bracket expressions in HTML before JS runs. HTML uses `&#91;`
-   entities, JS builds brackets with `String.fromCharCode(91,91)`.
+   bracket expressions in HTML before JS runs, even as `&#91;` entities.
+   Fix: placeholder set from JS with `String.fromCharCode(91,91)`.
 
 ## The fix loop
 
@@ -45,3 +45,18 @@ analyze -> plugin_inspect (kv) -> write_live main.pjs -> write_live index.html
 - `index.html` — final working version
 
 Final generator: https://perchance.org/forge-assistant
+
+## 308-rule audit
+
+Ran Recall Deck Doctor's audit engine headless (node, `window` shim)
+against these two files: 23/33 automatable checks passing, 2 fail,
+8 warn. Fixed alt text, labels, live region, reduced motion, safe
+area, press feedback, lazy images, privacy line. Re-audit: 30/33.
+Remaining 3 are headless limits, not app bugs: input-labels and
+contrast need a real DOM, lighthouse needs a browser.
+
+10. **Push refused: remote diverged from pull baseline**
+    Live had mobile CSS that never made it back into this repo, so
+    `push_all` refused instead of overwriting. Fix loop: pull
+    (force, repo copy is the backup), diff, merge audit fixes on top
+    of live, push again. Baseline check caught a real overwrite.
