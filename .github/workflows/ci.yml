@@ -15,7 +15,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install deps (no browser download; live tests are local)
         run: |
-          pip install "${{ matrix.mcp }}" httpx playwright pydantic rich anyio
+          pip install "${{ matrix.mcp }}" httpx playwright pydantic rich anyio pytest
       - name: Compile
         run: python -m compileall -q server.py core scripts tests
       - name: SKILL.md tool reference is current
@@ -31,7 +31,7 @@ jobs:
       - name: test_brand_hardening
         run: python tests/test_brand_hardening.py
       - name: test_diff
-        run: python tests/test_diff.py
+        run: python -m pytest tests/test_diff.py -q
       - name: test_gate_audit
         run: python tests/test_gate_audit.py
       - name: test_inspect
