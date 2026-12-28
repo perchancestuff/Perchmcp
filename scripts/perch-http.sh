@@ -10,7 +10,7 @@ cloudflared tunnel --url http://localhost:8765 > "$HOME/.perch-tunnel.log" 2>&1 
 TUNNEL_PID=$!
 trap 'kill $TUNNEL_PID 2>/dev/null' EXIT
 for i in $(seq 1 30); do
-  HOST=$(grep -o "[a-z-]*\.trycloudflare\.com" "$HOME/.perch-tunnel.log" | head -1)
+  HOST=$(grep -o "[a-z][a-z-]*[a-z]\.trycloudflare\.com" "$HOME/.perch-tunnel.log" | head -1)
   [ -n "$HOST" ] && break; sleep 1
 done
 [ -n "$HOST" ] || { echo "tunnel failed, see ~/.perch-tunnel.log"; exit 1; }
