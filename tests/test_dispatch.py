@@ -61,9 +61,9 @@ async def probe(env):
 
 async def main():
     profiles = [
-        ("default", {}, 50),
+        ("default", {}, 52),
         ("core", {"PERCH_PROFILE": "core"}, 18),
-        ("live", {"PERCH_PROFILE": "live"}, 50),
+        ("live", {"PERCH_PROFILE": "live"}, 52),
         ("read-only", {"PERCH_READ_ONLY": "1"}, 11),
     ]
 
@@ -90,11 +90,11 @@ async def main():
         print(f"{label}: {expected} tools; inspect callable; legacy tools blocked OK")
 
     names, _, _ = await probe({"PERCH_PROFILE": "full"})
-    assert len(names) == 114, len(names)
+    assert len(names) == 121, len(names)
     assert set(FULL_ONLY + LEGACY_INSPECT + LEGACY_FILE + LEGACY_DIFF) <= names
     assert {"inspect_src_live", "edit_src_live", "delete_src_live", "autocomplete"} <= names
     assert "inspect" in names
-    print("full: 114 tools; legacy operations retained OK")
+    print("full: 121 tools; legacy operations retained OK")
 
 if __name__ == "__main__":
     asyncio.run(main())
