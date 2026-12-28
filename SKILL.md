@@ -2,6 +2,8 @@
 
 Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 121 tools.
 
+Community: [Forge Forum](https://perchance.org/forge-forum) for releases, help, and showcases.
+
 ## When to use
 
 - Any generator source work: **pull** first, then local tools
