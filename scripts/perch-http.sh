@@ -6,7 +6,7 @@ PROFILE="${1:-live}"
 TOKEN_FILE="$HOME/.perch-http-token"
 [ -s "$TOKEN_FILE" ] || { umask 077; python3 -c "import secrets;open('$TOKEN_FILE','w').write(secrets.token_hex(24))"; chmod 600 "$TOKEN_FILE"; }
 termux-wake-lock 2>/dev/null || true
-cloudflared tunnel --url http://localhost:8765 > "$HOME/.perch-tunnel.log" 2>&1 &
+cloudflared tunnel --protocol http2 --url http://localhost:8765 > "$HOME/.perch-tunnel.log" 2>&1 &
 TUNNEL_PID=$!
 trap 'kill $TUNNEL_PID 2>/dev/null' EXIT
 for i in $(seq 1 30); do
