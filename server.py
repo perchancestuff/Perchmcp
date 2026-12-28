@@ -75,7 +75,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools shot snapshot batch collab_key collab_link_add collab_link_list collab_link_remove autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _HTTP=_os.environ.get('PERCH_HTTP','').strip().lower() in ('1','true','yes','on')
@@ -792,6 +792,8 @@ async def start(
     """
     if engine is not None and engine not in ("firefox", "chromium", "chrome", "webkit"):
         return _err(f"Unsupported engine '{engine}'")
+    if collab_key is None:
+        collab_key = _collab_store_get(name)
     _SESSION_EPOCH[0] += 1
     result = await SESSION.start(
         name,
@@ -3745,6 +3747,78 @@ async def collab_key(name: Annotated[str, Field(description='Generator name; emp
                        "response": _strip_collab(data)},
                       ensure_ascii=False, indent=2, default=str)
 
+def _collab_store_path():
+    return _os.environ.get("PERCH_COLLAB_STORE") or _os.path.expanduser("~/.perch-collab.json")
+
+def _collab_store_load():
+    try:
+        with open(_collab_store_path()) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+def _collab_store_save(d):
+    p = _collab_store_path()
+    fd = _os.open(p + ".tmp", _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC, 0o600)
+    with _os.fdopen(fd, "w") as f:
+        json.dump(d, f, indent=1)
+    _os.chmod(p + ".tmp", 0o600)
+    _os.replace(p + ".tmp", p)
+    _os.chmod(p, 0o600)
+
+def _collab_store_get(name):
+    e = _collab_store_load().get(name)
+    return e.get("key") if isinstance(e, dict) else None
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def collab_link_add(link: Annotated[str, Field(description='Collab edit link, e.g. https://perchance.org/<name>#edit:collab=<key>; or just the generator name if key is passed separately')],
+                          key: Annotated[str, Field(description='Collab key, only if link is just a generator name')] = "",
+                          validate: Annotated[bool, Field(description='Validate the key with Perchance before storing')] = True) -> str:
+    """Store a collab edit link securely (~/.perch-collab.json, chmod 600,
+    outside the workspace) so start(name) auto-loads the key and it never has
+    to be pasted into chat again. Validates the key first by default. The key
+    is a bearer credential and is never echoed back. Not collab_key (fetch
+    your own generator's key); not collab_link_list (what is stored)."""
+    import re as _re, urllib.parse
+    m = _re.search(r"perchance\.org/([^/#?\s]+)[^\s]*?collab=([^&#\s]+)", link or "")
+    if m:
+        gen, k = m.group(1), urllib.parse.unquote(m.group(2))
+    elif key and link and "/" not in link and " " not in link:
+        gen, k = link.strip(), key.strip()
+    else:
+        return _err("Could not parse a collab link. Expected https://perchance.org/<name>#edit:collab=<key>")
+    if validate:
+        v = json.loads(await collab_key(gen, validate_key=k))
+        if not v.get("ok"):
+            return _err("Key did not validate for this generator; not stored", generator=gen)
+    d = _collab_store_load()
+    d[gen] = {"key": k, "added": int(time.time())}
+    _collab_store_save(d)
+    return _ok(generator=gen, stored=True, validated=validate,
+               note="start(name) now auto-loads this key. Key not echoed.")
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def collab_link_list() -> str:
+    """List generators with a stored collab key (names and dates only, keys
+    never shown). Stored keys auto-load in start(name)."""
+    d = _collab_store_load()
+    return _ok(count=len(d), generators=[
+        {"name": n, "added": e.get("added")} for n, e in sorted(d.items())
+        if isinstance(e, dict)])
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def collab_link_remove(name: Annotated[str, Field(description='Generator name whose stored collab key to delete')]) -> str:
+    """Delete a stored collab key from ~/.perch-collab.json. This only removes
+    your local copy; the link itself keeps working until the owner rotates it
+    (collab_key_regenerate) or disables collab (collab_key_delete)."""
+    d = _collab_store_load()
+    if name not in d:
+        return _err("No stored collab key for that generator", generator=name)
+    del d[name]
+    _collab_store_save(d)
+    return _ok(generator=name, removed=True)
+
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def collab_key_regenerate(reveal: Annotated[bool, Field(description='Show the new key/link (secret-bearing); default redacted')] = False) -> str:
     """Rotate the collab edit key for the generator open in the live session. The old link stops working immediately. Requires start on that generator (needs its live Yjs doc). Returns the new key/link, a bearer credential, treat like a password. Not collab_key (read current); not collab_key_delete (disable collab entirely)."""
@@ -4406,7 +4480,7 @@ TOOL_GROUPS = [
     ("Perchance AI", "generate_image generate_text ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys cloud_kv_get cloud_kv_set cloud_kv_entries cloud_kv_delete cloud_kv_sync editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "set_meta brand_generator brand_my_generators brand_setup upload_public upload_perchance delete_upload help_tools"),
-    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),
+    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_link_add collab_link_list collab_link_remove collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),
 ]
 
 def _pretty_tools() -> None:

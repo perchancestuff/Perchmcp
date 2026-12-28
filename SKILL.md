@@ -1,6 +1,6 @@
 # perch: operating manual
 
-Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 123 tools.
+Full MCP control for Perchance.org generators: pull, analyze, edit on disk, sync src/, push live, save for real, generate with Perchance AI. 126 tools.
 
 Community: [Forge Forum](https://perchance.org/forge-forum) for releases, help, and showcases.
 
@@ -14,7 +14,7 @@ Community: [Forge Forum](https://perchance.org/forge-forum) for releases, help, 
 - Plugins (live session): **super_fetch**, **kv_get/set/delete/keys**, **editable_set/get**, **dynamic_import**, **generator_stats**, **comments_embed**
 - Server code: **server_set_code** writes the x-server-plugin script (+ import), **server_rpc** calls self.rpc methods, **server_message** sends to self.onmessage; handlers sync, events are objects
 - Live UI / preview / eval: **start**, then UI tools
-- Collab: pass `collab_key` to **start** only
+- Collab: **collab_link_add** stores a link in `~/.perch-collab.json` (chmod 600); **start(name)** auto-loads it. **collab_link_list** / **collab_link_remove** manage stored keys
 
 ## Prerequisites
 

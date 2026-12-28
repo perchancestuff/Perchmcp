@@ -19,7 +19,7 @@ Edit it on disk with structure-aware tools.
 Push it live. Save it for real. Generate images and text with Perchance’s own AI.  
 Then undo everything if you change your mind.
 
-**123 tools. Python. stdio + HTTP.**
+**126 tools. Python. stdio + HTTP.**
 
 Community: [Forge Forum](https://perchance.org/forge-forum) for releases, help, and showcases.  
 Files on disk are the source of truth — not chat history.
@@ -132,9 +132,9 @@ Undo that last push.
 | UI automation | 12 | Yes |
 | Perchance AI | 6 | Yes |
 | Plugins | 17 | Yes |
-| Account | 20 | Mixed |
+| Account | 23 | Mixed |
 | Sharing & meta | 8 | Mixed |
-| **Total** | **123** | |
+| **Total** | **126** | |
 
 Call `help_tools` for the guided tour.
 
@@ -156,8 +156,8 @@ it requires a running browser session and is not available in read-only/core.
 ```bash
 python server.py --read-only     # 11 read-only tools
 python server.py --profile=core  # 18 tools
-python server.py --profile=live  # 54 tools (default)
-python server.py --profile=full  # 123 tools, all legacy/admin/plugin tools
+python server.py --profile=live  # 57 tools (default)
+python server.py --profile=full  # 126 tools, all legacy/admin/plugin tools
 ```
 
 `eval_js` is opt-in even in live/full: set `PERCH_ALLOW_EVAL=1` in the server env to enable arbitrary JS in the authenticated editor page.
@@ -224,7 +224,7 @@ Both folders are gitignored. Never commit `.perchance-browser/`.
 - **Live-ops in one call**: `ops_report` ranks every generator you own by views, with top stats, workspace staleness, and community posts.
 - **Panes**: `main.pjs` (lists DSL) + `index.html`
 - **Editor verification**: Writes are read back and must match exactly. Silent corruption is not possible.
-- **Collab keys**: Pass only to `start`. Treat them like passwords.
+- **Collab keys**: Store links with `collab_link_add` (kept in `~/.perch-collab.json`, chmod 600, outside the workspace); `start(name)` auto-loads the key so it never passes through chat again. Treat keys like passwords.
 
 ---
 
