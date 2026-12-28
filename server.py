@@ -75,7 +75,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _HTTP=_os.environ.get('PERCH_HTTP','').strip().lower() in ('1','true','yes','on')
@@ -1841,6 +1841,78 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
                 partial=(st.get("reply") or "")[-4000:],
                 status=st.get("status", []), queue=st.get("queue",""), saved=False)
 
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_serialize_live
+async def perchance_agent_tools() -> str:
+    """List the official Perchance agent bridge tools (window.perchanceAgent)
+    available in the live editor session: execute_js sandbox, generate_music,
+    server-plugin state backup, page_eval, upload_file, and more. Needs a live
+    session (start first). Call them via perchance_agent."""
+    if not SESSION.running:
+        return _err("No live session. Call start on the generator first.")
+    js = """(async () => { const a=window.perchanceAgent;
+      if (!a) return {present:false};
+      const t=await a.listTools();
+      return {present:true, version:a.version,
+              tools:t.map(x=>({name:x.name, description:x.description,
+                               inputSchema:x.inputSchema}))}; })()"""
+    r = await SESSION.evaluate(js, frame="page")
+    res = r.get("result") or {}
+    if not res.get("present"):
+        return _err("window.perchanceAgent not present in this editor session")
+    return _ok(version=res.get("version"), count=len(res.get("tools", [])),
+               tools=res.get("tools", []))
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+@_serialize_live
+async def perchance_agent(tool: Annotated[str, Field(description='Official bridge tool name, e.g. execute_js, generate_music, download_server_plugin_state, page_eval, read_docs')],
+                          args_json: Annotated[str, Field(description='JSON object of arguments for the tool')] = "{}",
+                          timeout_s: Annotated[int, Field(description='Max seconds to wait, including pending jobs')] = 300) -> str:
+    """Call an official Perchance agent bridge tool (window.perchanceAgent.call)
+    in the live editor session. This is Perchance's supported agent API: the
+    execute_js sandbox (mounted fs + nested tools), generate_music,
+    download/upload_server_plugin_state, fetch_url, upload_file, page_eval,
+    read_docs, and workspace file tools. Pending jobs are waited on via
+    wait_job automatically. Needs a live session (start first). Discover tools
+    and schemas with perchance_agent_tools. Changes are draft/live-editor
+    state; save_live persists."""
+    if not SESSION.running:
+        return _err("No live session. Call start on the generator first.")
+    try:
+        args = json.loads(args_json or "{}")
+    except Exception as e:
+        return _err(f"args_json is not valid JSON: {e}")
+    if not isinstance(args, dict):
+        return _err("args_json must be a JSON object")
+    timeout_s = max(10, min(int(timeout_s), 900))
+    async def call(name, a):
+        js = """(async () => { const a=window.perchanceAgent;
+          if (!a) return {ok:false,error:'window.perchanceAgent not present'};
+          try { const r=await a.call(%s, %s);
+                const s=JSON.stringify(r) ?? 'null';
+                return {ok:true, json:s.slice(0,60000), truncated:s.length>60000};
+          } catch(e) { return {ok:false, error:String(e?.message||e)}; } })()""" % (
+            json.dumps(name), json.dumps(a))
+        r = await SESSION.evaluate(js, frame="page")
+        return r.get("result") or {"ok": False, "error": r.get("error", "evaluate failed")}
+    t0 = time.time()
+    res = await call(tool, args)
+    while res.get("ok") and not res.get("truncated"):
+        try:
+            parsed = json.loads(res.get("json", "null"))
+        except Exception:
+            break
+        if not (isinstance(parsed, dict) and parsed.get("pending") and parsed.get("jobId")):
+            return _ok(tool=tool, seconds=round(time.time()-t0), result=parsed)
+        if time.time()-t0 > timeout_s:
+            return _err(f"{tool} still pending after {timeout_s}s", jobId=parsed["jobId"])
+        await asyncio.sleep(3)
+        res = await call("wait_job", {"jobId": parsed["jobId"]})
+    if res.get("ok"):
+        return _ok(tool=tool, seconds=round(time.time()-t0), truncated=True,
+                   result_json=res.get("json", ""))
+    return _err(res.get("error", "bridge call failed"), tool=tool)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
 @_serialize_live
@@ -4104,7 +4176,7 @@ async def help_tools() -> str:
         "profiles": {
             "read-only": "11 tools; browser-free, no eval, no remote writes. Local workspace cache updates are permitted only through pull/auto-pull. generator_screenshot is a documented local JPEG artifact-write exception.",
             "core": "18 tools; read-only capabilities plus local workspace editing.",
-            "live": "52 tools; default profile, adds browser session, live editor, sync, and release workflows.",
+            "live": "54 tools; default profile, adds browser session, live editor, sync, and release workflows.",
             "full": "116 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
         },
         "read_source": "pull (include_src when needed) → inspect(operation=...) / outline / analyze_lists / grep_source / read_local / find_list",
@@ -4331,7 +4403,7 @@ TOOL_GROUPS = [
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors autocomplete"),
     ("Sync & save", "init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo generator_release_prepare generator_release_status generator_release_confirm list_src_live read_src_live write_src_live move_src_live"),
     ("UI automation", "eval_js snapshot shot batch generator_test generator_check click hover type_text press wait set_viewport"),
-    ("Perchance AI", "generate_image generate_text ai_helper_ask ai_helper_reset_draft"),
+    ("Perchance AI", "generate_image generate_text ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys cloud_kv_get cloud_kv_set cloud_kv_entries cloud_kv_delete cloud_kv_sync editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "set_meta brand_generator brand_my_generators brand_setup upload_public upload_perchance delete_upload help_tools"),
     ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),
