@@ -75,7 +75,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools shot snapshot batch collab_key collab_link_add collab_link_list collab_link_remove autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools shot snapshot batch collab_key collab_link_add collab_link_list collab_link_remove collab_key_regenerate collab_key_delete autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _HTTP=_os.environ.get('PERCH_HTTP','').strip().lower() in ('1','true','yes','on')
@@ -3724,7 +3724,7 @@ def _strip_collab(obj):
     return obj
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-async def collab_key(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", validate_key: Annotated[str, Field(description='Optional collab key to validate instead of fetching yours')] = "", reveal: Annotated[bool, Field(description='Show the actual key/link (secret-bearing); default redacted')] = False) -> str:
+async def collab_key(name: Annotated[str, Field(description='Generator name; empty = open generator')] = "", validate_key: Annotated[str, Field(description='Optional collab key to validate instead of fetching yours')] = "", reveal: Annotated[bool, Field(description='Show the actual key/link (secret-bearing); default redacted')] = False, store: Annotated[bool, Field(description='Store fetched key in ~/.perch-collab.json without revealing it')] = False) -> str:
     """Get the collab edit key/link for an owned generator, or validate a key with validate_key. The key is a bearer credential: anyone with the link can edit, treat it like a password and never write it to workspace files. Requires start first (validate_key is public). Not check_ownership (account owns it?); not set_generator_privacy (public/private)."""
     gen = name or SESSION.generator_name
     if validate_key and not gen: return _err("No generator. Pass name or start first.")
@@ -3742,6 +3742,8 @@ async def collab_key(name: Annotated[str, Field(description='Generator name; emp
         f"{{generatorName:{json.dumps(name)} || window.generatorName, editKey:''}}")
     if err: return err
     key = _collab_key_of(data)
+    if store and key and gen:
+        _d = _collab_store_load(); _d[gen] = {'key': key, 'added': int(time.time())}; _collab_store_save(_d)
     return json.dumps({"ok": data.get("status") == "success", "generator": gen, "key": key if reveal else ("<redacted, pass reveal=true>" if key else None), "secret_bearing": bool(key), "revealed": bool(reveal and key),
                        "link": f"https://perchance.org/{gen}#edit:collab={key}" if key and gen and reveal else None,
                        "response": _strip_collab(data)},

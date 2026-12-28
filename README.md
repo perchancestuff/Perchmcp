@@ -156,7 +156,7 @@ it requires a running browser session and is not available in read-only/core.
 ```bash
 python server.py --read-only     # 11 read-only tools
 python server.py --profile=core  # 18 tools
-python server.py --profile=live  # 57 tools (default)
+python server.py --profile=live  # 59 tools (default)
 python server.py --profile=full  # 126 tools, all legacy/admin/plugin tools
 ```
 
