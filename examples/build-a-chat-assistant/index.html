@@ -153,7 +153,7 @@
     <button class="icon secondary" onclick="removeImage()" style="margin-left:auto">✕</button>
   </div>
   <div class="input-wrapper">
-    <textarea id="userInput" placeholder="Message the AI... (Markdown, Math, &#91;&#91;image: prompt&#93;&#93;, Vision)" rows="1"
+    <textarea id="userInput" placeholder="Message the AI..." rows="1"
       onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); send()}"></textarea>
     <div class="actions">
       <button class="secondary" onclick="startVoice()" title="Voice">🎤</button>
@@ -443,5 +443,8 @@
     this.style.height = Math.min(this.scrollHeight, 160) + "px";
   });
 
+  document.getElementById("userInput").placeholder =
+    "Message the AI... (Markdown, Math, " + String.fromCharCode(91,91) +
+    "image: prompt" + String.fromCharCode(93,93) + ", Vision)";
   loadChat();
 </script>
