@@ -413,7 +413,7 @@
     } finally {
       isStreaming = false;
       sendBtn.disabled = false;
-      input.focus();
+      if (window.matchMedia("(pointer: fine)").matches) input.focus();
     }
   }
 
