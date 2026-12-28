@@ -1,3 +1,11 @@
+$meta
+  title = Forge Assistant
+  shortTitle = Forge Assistant
+  description = Forge chat assistant: Markdown, KaTeX math, inline image generation, vision, streaming, persistent memory, long-text file cards. Built with perch.
+  tags = chat, ai, assistant, markdown, katex, forge, perchmcp
+  image = https://user.uploads.dev/file/eade9a0f3a1c65e03e80a13ff901c3e4.png
+  icon = https://user.uploads.dev/file/aa554d3184d2db32228fa5c06bbe00bb.png
+
 generateText = {import:ai-text-plugin}
 generateImage = {import:text-to-image-plugin}
 kv = {import:kv-plugin}
