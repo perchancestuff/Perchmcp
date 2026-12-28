@@ -1,0 +1,447 @@
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+
+<style>
+  :root {
+    --bg: #f7f7f8; --surface: #ffffff; --user-bg: #e8f0fe; --ai-bg: #ffffff;
+    --border: #e5e5e5; --text: #1a1a1a; --accent: #4a6cf7; --muted: #666;
+  }
+  [data-theme="dark"] {
+    --bg: #0f0f0f; --surface: #1a1a1a; --user-bg: #1e2a44; --ai-bg: #1e1e1e;
+    --border: #333; --text: #e8e8e8; --accent: #6b8cff; --muted: #999;
+  }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh;
+    display: flex; flex-direction: column; transition: background 0.3s, color 0.3s;
+  }
+  .header {
+    padding: 12px 20px; background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 12px; flex-wrap: wrap;
+  }
+  .header h1 { font-size: 17px; font-weight: 600; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  select, button.icon {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font-size: 13px; cursor: pointer;
+  }
+  button.icon {
+    width: 36px; height: 36px; display: flex;
+    align-items: center; justify-content: center; font-size: 16px;
+  }
+  button.icon:hover { background: var(--accent); color: white; border-color: var(--accent); }
+  .chat-container {
+    flex: 1; overflow-y: auto; padding: 20px;
+    display: flex; flex-direction: column; gap: 18px;
+  }
+  .message {
+    max-width: 880px; width: 100%; margin: 0 auto;
+    display: flex; gap: 12px; animation: fadeIn 0.25s ease;
+  }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .avatar {
+    width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 600; color: white;
+  }
+  .user .avatar { background: #4a6cf7; }
+  .ai .avatar { background: #10a37f; }
+  .bubble {
+    background: var(--ai-bg); padding: 14px 18px; border-radius: 14px;
+    border: 1px solid var(--border); line-height: 1.65;
+    word-break: break-word; max-width: 100%; overflow-x: auto;
+  }
+  .user .bubble { background: var(--user-bg); }
+  .bubble img.generated, .bubble img.preview-img {
+    max-width: 100%; max-height: 360px; border-radius: 10px; margin-top: 10px;
+    border: 1px solid var(--border); display: block;
+  }
+  .image-placeholder {
+    padding: 12px; background: rgba(0,0,0,0.04); border-radius: 8px;
+    color: var(--muted); font-size: 14px; margin: 10px 0;
+  }
+  .text-file-card {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 14px; margin-top: 8px;
+    background: rgba(0,0,0,0.05); border: 1px solid var(--border);
+    border-radius: 10px; cursor: pointer; font-size: 13px;
+  }
+  .text-file-card:hover { border-color: var(--accent); }
+  .text-file-card .meta { color: var(--muted); }
+  .input-area { background: var(--surface); border-top: 1px solid var(--border); padding: 14px 20px 18px; }
+  .input-wrapper { max-width: 880px; margin: 0 auto; position: relative; }
+  textarea {
+    width: 100%; padding: 14px 130px 14px 16px;
+    border: 1px solid var(--border); border-radius: 14px;
+    font-size: 15px; resize: none; min-height: 54px; max-height: 160px;
+    outline: none; font-family: inherit; line-height: 1.5;
+    background: var(--bg); color: var(--text);
+  }
+  textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(74, 108, 247, 0.18); }
+  .actions { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 6px; }
+  .actions button {
+    background: var(--accent); color: white; border: none;
+    width: 36px; height: 36px; border-radius: 9px; cursor: pointer;
+    font-size: 16px; display: flex; align-items: center; justify-content: center;
+  }
+  .actions button.secondary { background: var(--bg); color: var(--text); border: 1px solid var(--border); }
+  .actions button:hover { filter: brightness(1.1); }
+  .actions button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; text-align: center; }
+  .image-preview-bar {
+    max-width: 880px; margin: 0 auto 10px; display: none;
+    align-items: center; gap: 10px; background: var(--bg);
+    padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border);
+  }
+  .image-preview-bar img { height: 48px; border-radius: 6px; }
+  .settings-row {
+    max-width: 880px; margin: 0 auto 12px; display: flex;
+    gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted);
+  }
+</style>
+
+<div class="header">
+  <h1>Forge Assistant</h1>
+  <div class="controls">
+    <select id="personality" onchange="onPersonalityChange()">
+      <option value="claude">Claude-style</option>
+      <option value="helpful">Helpful</option>
+      <option value="creative">Creative</option>
+      <option value="sarcastic">Sarcastic</option>
+      <option value="concise">Concise</option>
+      <option value="teacher">Teacher</option>
+    </select>
+    <button class="icon" onclick="toggleTheme()" title="Theme">🌓</button>
+    <button class="icon" onclick="exportChat()" title="Export">💾</button>
+    <button class="icon" onclick="clearChat()" title="Clear">🗑</button>
+  </div>
+</div>
+
+<div class="chat-container" id="chat"></div>
+
+<div class="input-area">
+  <div class="settings-row">
+    <label>Image Resolution:
+      <select id="imgResolution">
+        <option value="512x768">512×768</option>
+        <option value="768x512">768×512</option>
+        <option value="512x512">512×512</option>
+        <option value="768x768">768×768</option>
+      </select>
+    </label>
+    <label>Creativity:
+      <select id="creativity">
+        <option value="balanced">Balanced</option>
+        <option value="precise">Precise</option>
+        <option value="creative">Creative</option>
+        <option value="wild">Wild</option>
+      </select>
+    </label>
+  </div>
+  <div class="image-preview-bar" id="imagePreviewBar">
+    <img id="imagePreview" src="">
+    <span style="font-size:13px; color:var(--muted)">Image ready for vision</span>
+    <button class="icon secondary" onclick="removeImage()" style="margin-left:auto">✕</button>
+  </div>
+  <div class="input-wrapper">
+    <textarea id="userInput" placeholder="Message the AI... (Markdown, Math, [[image: prompt]], Vision)" rows="1"
+      onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); send()}"></textarea>
+    <div class="actions">
+      <button class="secondary" onclick="startVoice()" title="Voice">🎤</button>
+      <button class="secondary" onclick="document.getElementById('fileInput').click()" title="Attach image">📎</button>
+      <button id="sendBtn" onclick="send()">↑</button>
+    </div>
+  </div>
+  <div class="hint">Markdown • KaTeX • Inline Image Gen • Vision • Streaming • Persistent Memory • Dark Mode</div>
+</div>
+
+<input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="handleImage(event)">
+
+<script>
+  const BS = String.fromCharCode(92);
+  const LONG_TEXT = 3000;
+
+  let summary = "";
+  let messages = [];
+  const KEEP = 8;
+  let currentImageBlob = null;
+  let currentPersonality = "claude";
+  let isStreaming = false;
+
+  const personalities = {
+    claude: "You are a thoughtful, nuanced, and articulate AI (Claude-style). Be careful, honest, and insightful.",
+    helpful: "You are a highly helpful and clear assistant.",
+    creative: "You are highly creative and imaginative.",
+    sarcastic: "You are witty and slightly sarcastic while still being helpful.",
+    concise: "You are extremely concise.",
+    teacher: "You are a patient and excellent teacher."
+  };
+
+  async function loadChat() {
+    try {
+      const saved = await root.kv.chat.get("ultimateChat");
+      if (!saved) return;
+      summary = saved.summary || "";
+      messages = saved.messages || [];
+      currentPersonality = saved.personality || "claude";
+      document.getElementById("personality").value = currentPersonality;
+      if (saved.theme) document.documentElement.setAttribute("data-theme", saved.theme);
+      const chat = document.getElementById("chat");
+      chat.innerHTML = "";
+      for (const msg of messages) {
+        if (msg.startsWith("User: ")) addMessage("user", msg.slice(6));
+        else if (msg.startsWith("AI: ")) addMessage("ai", msg.slice(4), false);
+      }
+    } catch (e) { console.warn("Failed to load chat", e); }
+  }
+
+  async function saveChat() {
+    try {
+      await root.kv.chat.set("ultimateChat", {
+        summary: summary, messages: messages,
+        personality: currentPersonality,
+        theme: document.documentElement.getAttribute("data-theme") || "light"
+      });
+    } catch (e) { console.warn("Failed to save chat", e); }
+  }
+
+  function onPersonalityChange() {
+    currentPersonality = document.getElementById("personality").value;
+    saveChat();
+  }
+
+  function toggleTheme() {
+    const html = document.documentElement;
+    const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    html.setAttribute("data-theme", next);
+    saveChat();
+  }
+
+  function renderMarkdown(text) {
+    text = text.replace(/\[\[image:\s*(.+?)\]\]/gi, function(_, prompt) {
+      return '<div class="image-placeholder" data-prompt="' + prompt.replace(/"/g, '&quot;') + '">[Image: ' + prompt + ']</div>';
+    });
+    return DOMPurify.sanitize(marked.parse(text, { breaks: true }));
+  }
+
+  function processMathAndImages(element, allowImageGen) {
+    renderMathInElement(element, {
+      delimiters: [
+        {left: BS + "(", right: BS + ")", display: false},
+        {left: BS + "[", right: BS + "]", display: true}
+      ],
+      throwOnError: false
+    });
+    if (!allowImageGen) return;
+    element.querySelectorAll(".image-placeholder").forEach(async function(el) {
+      if (el.dataset.started) return;
+      el.dataset.started = "true";
+      const prompt = el.getAttribute("data-prompt");
+      const resolution = document.getElementById("imgResolution").value;
+      try {
+        el.textContent = "Generating image...";
+        const result = await root.generateImage({ prompt: prompt, resolution: resolution });
+        const img = document.createElement("img");
+        img.src = result.dataUrl;
+        img.className = "generated";
+        el.replaceWith(img);
+      } catch (err) { el.textContent = "[Image generation failed]"; }
+    });
+  }
+
+  function addTextFileCard(bubble, text) {
+    const card = document.createElement("div");
+    card.className = "text-file-card";
+    const kb = (new Blob([text]).size / 1024).toFixed(1);
+    const lines = text.split("\n").length;
+    card.innerHTML = "📄 <b>pasted-text.txt</b> <span class='meta'>" +
+      lines + " lines · " + kb + " KB · click to download</span>";
+    card.title = text.slice(0, 500) + (text.length > 500 ? "\n…" : "");
+    card.onclick = function() {
+      const url = URL.createObjectURL(new Blob([text], {type: "text/plain"}));
+      const a = document.createElement("a");
+      a.href = url; a.download = "pasted-text.txt"; a.click();
+      URL.revokeObjectURL(url);
+    };
+    bubble.appendChild(card);
+  }
+
+  function addMessage(role, content, allowImageGen) {
+    const chat = document.getElementById("chat");
+    const div = document.createElement("div");
+    div.className = "message " + role;
+    const label = role === "user" ? "You" : "AI";
+    div.innerHTML = '<div class="avatar">' + label[0] + '</div><div class="bubble"></div>';
+    const bubble = div.querySelector(".bubble");
+    if (role === "user") {
+      if (content.length > LONG_TEXT) {
+        bubble.textContent = content.slice(0, 200) + "…";
+        addTextFileCard(bubble, content);
+      } else {
+        bubble.textContent = content;
+      }
+    } else {
+      bubble.innerHTML = renderMarkdown(content);
+      processMathAndImages(bubble, allowImageGen);
+    }
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+    return bubble;
+  }
+
+  function clearChat() {
+    document.getElementById("chat").innerHTML = "";
+    messages = []; summary = "";
+    removeImage(); saveChat();
+  }
+
+  function exportChat() {
+    let text = "=== Chat Export ===\n\n";
+    if (summary) text += "[Summary]\n" + summary + "\n\n";
+    text += messages.join("\n\n");
+    const blob = new Blob([text], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "chat-" + new Date().toISOString().slice(0,10) + ".txt";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleImage(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    currentImageBlob = file;
+    const reader = new FileReader();
+    reader.onload = function(ev) {
+      document.getElementById("imagePreview").src = ev.target.result;
+      document.getElementById("imagePreviewBar").style.display = "flex";
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function removeImage() {
+    currentImageBlob = null;
+    document.getElementById("fileInput").value = "";
+    document.getElementById("imagePreviewBar").style.display = "none";
+  }
+
+  function startVoice() {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) return alert("Voice input not supported");
+    const recognition = new Recognition();
+    recognition.lang = "en-US";
+    recognition.onresult = function(event) {
+      const input = document.getElementById("userInput");
+      input.value += (input.value ? " " : "") + event.results[0][0].transcript;
+    };
+    recognition.start();
+  }
+
+  function buildPrompt(task) {
+    const persona = personalities[currentPersonality] || personalities.claude;
+    const creativity = document.getElementById("creativity").value;
+    let styleNote = "";
+    if (creativity === "precise") styleNote = "Be precise, factual, and careful.";
+    if (creativity === "creative") styleNote = "Be creative and exploratory.";
+    if (creativity === "wild") styleNote = "Be highly imaginative and bold.";
+    const log = [];
+    if (summary) log.push("[Earlier conversation summary:\n" + summary + "]");
+    for (let i = 0; i < messages.length; i++) log.push(messages[i]);
+    const mathHint = "You can use Markdown and LaTeX math (" +
+      BS + "( ... " + BS + ") or " + BS + "[ ... " + BS + "]).\n";
+    return persona + "\n" + styleNote + "\n\n" + mathHint +
+      "To generate an image, write exactly: [[image: detailed description]]\n\n" +
+      "MESSAGES:\n" + log.join("\n\n") + "\n\nTASK: " + task;
+  }
+
+  async function send() {
+    const input = document.getElementById("userInput");
+    const sendBtn = document.getElementById("sendBtn");
+    const userMsg = input.value.trim();
+    if ((!userMsg && !currentImageBlob) || isStreaming) return;
+    isStreaming = true;
+    sendBtn.disabled = true;
+    input.value = "";
+    input.style.height = "auto";
+    currentPersonality = document.getElementById("personality").value;
+    const bubbleUser = addMessage("user", userMsg || "(Image attached)", false);
+    if (currentImageBlob) {
+      const img = document.createElement("img");
+      img.src = URL.createObjectURL(currentImageBlob);
+      img.className = "preview-img";
+      bubbleUser.appendChild(img);
+    }
+    messages.push("User: " + (userMsg || "[User uploaded an image]"));
+    const bubble = addMessage("ai", "Thinking...", false);
+    try {
+      let instruction;
+      if (currentImageBlob) {
+        instruction = [buildPrompt("Carefully analyze the provided image and respond helpfully."), currentImageBlob];
+      } else {
+        instruction = buildPrompt("Write the next response as the AI assistant.");
+      }
+      const result = await root.generateText({
+        instruction: instruction,
+        startWith: "",
+        stopSequences: ["\nUser:", "\nAI:"],
+        onChunk: function(data) {
+          bubble.innerHTML = renderMarkdown(data.fullTextSoFar);
+          processMathAndImages(bubble, false);
+          document.getElementById("chat").scrollTop = document.getElementById("chat").scrollHeight;
+        }
+      });
+      const finalText = result.text.trim();
+      bubble.innerHTML = renderMarkdown(finalText);
+      processMathAndImages(bubble, true);
+      messages.push("AI: " + finalText);
+      removeImage();
+      await saveChat();
+      maybeCompact();
+    } catch (err) {
+      bubble.textContent = "Sorry, something went wrong.";
+      console.error(err);
+    } finally {
+      isStreaming = false;
+      sendBtn.disabled = false;
+      input.focus();
+    }
+  }
+
+  let compacting = false;
+  async function maybeCompact() {
+    if (compacting || messages.length <= KEEP) return;
+    try {
+      const meta = root.generateText({ getMetaObject: true });
+      if (meta.countTokens(buildPrompt("")) < meta.idealMaxContextTokens * 0.9) return;
+      compacting = true;
+      const n = messages.length - KEEP;
+      const boundary = messages[n - 1].slice(-40);
+      const summaryInstruction = "Summarize the first " + n +
+        " messages, stopping after the message that ends with \"" + boundary +
+        "\". Keep key facts, names, and open threads. Output ONLY the summary.";
+      const result = await root.generateText({ instruction: buildPrompt(summaryInstruction) });
+      summary = result.text.trim();
+      messages = messages.slice(n);
+      await saveChat();
+    } catch (e) {
+      console.warn("Summarization failed", e);
+    } finally { compacting = false; }
+  }
+
+  document.getElementById("userInput").addEventListener("input", function () {
+    this.style.height = "auto";
+    this.style.height = Math.min(this.scrollHeight, 160) + "px";
+  });
+
+  loadChat();
+</script>
