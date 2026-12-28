@@ -28,11 +28,20 @@ jobs:
         run: python tests/test_profiles.py
       - name: Dispatch / profile blocking
         run: python tests/test_dispatch.py
-      - name: Offline unit tests
-        run: |
-          for t in test_brand_hardening test_diff test_gate_audit test_inspect test_local_scope test_publish_audit test_rollback; do
-            echo "== $t"; python tests/$t.py || exit 1
-          done
+      - name: test_brand_hardening
+        run: python tests/test_brand_hardening.py
+      - name: test_diff
+        run: python tests/test_diff.py
+      - name: test_gate_audit
+        run: python tests/test_gate_audit.py
+      - name: test_inspect
+        run: python tests/test_inspect.py
+      - name: test_local_scope
+        run: python tests/test_local_scope.py
+      - name: test_publish_audit
+        run: python tests/test_publish_audit.py
+      - name: test_rollback
+        run: python tests/test_rollback.py
       - name: Tool banner
         run: python server.py --tools
       - name: Registry contract
