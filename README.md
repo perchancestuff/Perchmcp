@@ -247,6 +247,32 @@ Key points:
 - Use absolute paths in your MCP client
 - Run `termux-wake-lock` for long sessions
 
+## HTTP transport (mobile / connector clients)
+
+Stdio needs the client on the same machine. For Claude mobile, claude.ai
+connectors, or any remote MCP client, serve perch over HTTP instead:
+
+    PERCH_HTTP_TOKEN=$(openssl rand -hex 24) perch --http --profile=live
+    # perch HTTP on http://localhost:8765/mcp profile=live auth=on
+
+- `--http` binds loopback port 8765 by default; `--http=HOST:PORT` overrides.
+  `PERCH_HTTP=1`, `PERCH_HTTP_HOST`, `PERCH_HTTP_PORT` work too.
+- Every request needs `Authorization: Bearer $PERCH_HTTP_TOKEN`
+  (`/healthz` is exempt). Non-loopback binds refuse to start without a token.
+- `--profile=full` over HTTP is refused unless `PERCH_HTTP_ALLOW_FULL=1`.
+  Prefer `live`, `core`, or `--read-only` for anything reachable.
+- Behind a tunnel/reverse proxy with a public hostname, set
+  `PERCH_HTTP_ALLOWED_HOSTS=your-host.example` so host validation passes.
+
+Expose it with a tunnel (Cloudflare Tunnel, Tailscale Funnel, ngrok), then
+add it in Claude under **Settings → Connectors → Add custom connector**:
+paste `https://your-host.example/mcp`, choose **API key**, send as
+**Authorization: Bearer**, and enter the token. The same URL + header works
+in Claude Code: `claude mcp add --transport http perch https://your-host.example/mcp --header "Authorization: Bearer $PERCH_HTTP_TOKEN"`.
+
+The token is the only credential. Anyone holding it can call every tool in
+the profile, including live writes. Rotate it by restarting with a new one.
+
 ---
 
 ## Security model
