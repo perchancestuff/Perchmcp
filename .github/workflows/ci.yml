@@ -24,6 +24,8 @@ jobs:
           git diff --exit-code SKILL.md
       - name: Smoke test (list tools + workspace_status)
         run: python tests/test_smoke.py
+      - name: Profile counts + TOOL_GROUPS guard
+        run: python tests/test_profiles.py
       - name: Tool banner
         run: python server.py --tools
       - name: Registry contract
