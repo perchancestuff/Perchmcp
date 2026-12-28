@@ -78,6 +78,9 @@ _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator 
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft shot snapshot batch collab_key autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
+_HTTP=_os.environ.get('PERCH_HTTP','').strip().lower() in ('1','true','yes','on')
+_HTTP_HOST=_os.environ.get('PERCH_HTTP_HOST','127.0.0.1')
+_HTTP_PORT=int(_os.environ.get('PERCH_HTTP_PORT','8765'))
 _env_ro=_os.environ.get("PERCH_READ_ONLY","").strip().lower()
 if _env_ro in ("1","true","yes","on"): _READONLY=True
 elif _env_ro not in ("","0","false","no","off"):
@@ -89,6 +92,12 @@ _i = 0
 while _i<len(_args):
     _a=_args[_i]
     if _a=="--read-only": _READONLY=True
+    elif _a=="--http": _HTTP=True
+    elif _a.startswith("--http="):
+        _HTTP=True
+        _hp=_a.split("=",1)[1]
+        if ":" in _hp: _HTTP_HOST,_HTTP_PORT=_hp.rsplit(":",1)[0],int(_hp.rsplit(":",1)[1])
+        elif _hp: _HTTP_PORT=int(_hp)
     elif _a in ("--tools","doctor","--doctor"): pass
     elif _a.startswith("--profile="): _PROFILE=_a.split("=",1)[1].lower()
     elif _a=="--profile":
@@ -96,7 +105,7 @@ while _i<len(_args):
         if _i>=len(_args): raise SystemExit("perch: --profile needs a value: core, live, or full")
         _PROFILE=_args[_i].lower()
     else:
-        raise SystemExit(f"perch: unknown flag {_a!r}. Known flags: --read-only, --profile=core|live|full, --tools")
+        raise SystemExit(f"perch: unknown flag {_a!r}. Known flags: --read-only, --profile=core|live|full, --http[=HOST:PORT], --tools")
     _i+=1
 if _PROFILE not in ("core","live","full"): raise SystemExit(f"perch: unknown profile {_PROFILE!r}, use core, live, or full")
 _ENABLED=_READ_ONLY if _READONLY else {"core":_CORE,"live":_LIVE}.get(_PROFILE)
@@ -4362,6 +4371,46 @@ def _doctor() -> int:
     print("\nAll good." if ok else "\nFix the FAIL lines above, then re-run: perch doctor")
     return 0 if ok else 1
 
+def _run_http() -> None:
+    import hmac
+    token = _os.environ.get("PERCH_HTTP_TOKEN", "")
+    loopback = _HTTP_HOST in ("127.0.0.1", "localhost", "::1")
+    if not loopback and not token:
+        raise SystemExit("perch: --http on non-loopback host requires PERCH_HTTP_TOKEN")
+    if _PROFILE == "full" and not _READONLY and _os.environ.get("PERCH_HTTP_ALLOW_FULL") != "1":
+        raise SystemExit("perch: --profile=full over HTTP refused; set PERCH_HTTP_ALLOW_FULL=1 to override")
+    mcp.settings.host = _HTTP_HOST
+    mcp.settings.port = _HTTP_PORT
+    allowed = [h.strip() for h in _os.environ.get("PERCH_HTTP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    ts = getattr(mcp.settings, "transport_security", None)
+    if ts is not None and allowed:
+        ts.allowed_hosts = allowed
+        ts.allowed_origins = ["https://" + h for h in allowed]
+    app = mcp.streamable_http_app()
+
+    async def guarded(scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path") == "/healthz":
+            body = b'{"ok": true}'
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": body})
+            return
+        if token and scope.get("type") == "http":
+            headers = dict(scope.get("headers") or [])
+            given = headers.get(b"authorization", b"").decode("latin-1")
+            if not hmac.compare_digest(given, "Bearer " + token):
+                body = b'{"error": "unauthorized"}'
+                await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": body})
+                return
+        await app(scope, receive, send)
+
+    import uvicorn
+    mode = "read-only" if _READONLY else _PROFILE
+    print(f"perch HTTP on http://{_HTTP_HOST}:{_HTTP_PORT}/mcp profile={mode} auth={'on' if token else 'off (loopback)'}", file=sys.stderr)
+    uvicorn.run(guarded, host=_HTTP_HOST, port=_HTTP_PORT, log_level="warning")
+
 def main() -> None:
     if _UI_COMMAND:
         from ui import serve
@@ -4371,6 +4420,9 @@ def main() -> None:
         raise SystemExit(_doctor())
     if "--tools" in sys.argv[1:]:
         _pretty_tools()
+        return
+    if _HTTP:
+        _run_http()
         return
     if sys.stdin.isatty() and sys.stderr.isatty():
         _pretty_tools()
