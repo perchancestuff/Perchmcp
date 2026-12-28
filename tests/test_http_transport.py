@@ -53,7 +53,12 @@ def main():
                         "--profile=core"], capture_output=True, text=True,
                        timeout=20, env=env2)
     assert "PERCH_HTTP_TOKEN" in (r.stderr + r.stdout), r.stderr[-300:]
-    print("http refusals ok: full profile, non-loopback no token")
+    env3 = {**env2, "PERCH_HTTP_ALLOWED_HOSTS": "x.example"}
+    r = subprocess.run([sys.executable, "server.py", "--http=127.0.0.1:18768",
+                        "--profile=core"], capture_output=True, text=True,
+                       timeout=20, env=env3)
+    assert "PERCH_HTTP_ALLOWED_HOSTS" in (r.stderr + r.stdout), r.stderr[-300:]
+    print("http refusals ok: full profile, non-loopback and tunnel no token")
 
 if __name__ == "__main__":
     main()

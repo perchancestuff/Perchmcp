@@ -4381,6 +4381,8 @@ def _run_http() -> None:
     loopback = _HTTP_HOST in ("127.0.0.1", "localhost", "::1")
     if not loopback and not token:
         raise SystemExit("perch: --http on non-loopback host requires PERCH_HTTP_TOKEN")
+    if _os.environ.get("PERCH_HTTP_ALLOWED_HOSTS") and not token:
+        raise SystemExit("perch: PERCH_HTTP_ALLOWED_HOSTS set (tunnel/proxy) requires PERCH_HTTP_TOKEN")
     if _PROFILE == "full" and not _READONLY and _os.environ.get("PERCH_HTTP_ALLOW_FULL") != "1":
         raise SystemExit("perch: --profile=full over HTTP refused; set PERCH_HTTP_ALLOW_FULL=1 to override")
     mcp.settings.host = _HTTP_HOST
