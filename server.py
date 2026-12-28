@@ -4294,7 +4294,7 @@ TOOL_GROUPS = [
     ("Live session", "start status stop navigate read_live write_live patch_live copy_lines refresh console_errors autocomplete"),
     ("Sync & save", "init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo generator_release_prepare generator_release_status generator_release_confirm list_src_live read_src_live write_src_live move_src_live"),
     ("UI automation", "eval_js snapshot shot batch generator_test generator_check click hover type_text press wait set_viewport"),
-    ("Perchance AI", "generate_image generate_text"),
+    ("Perchance AI", "generate_image generate_text ai_helper_ask ai_helper_reset_draft"),
     ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys cloud_kv_get cloud_kv_set cloud_kv_entries cloud_kv_delete cloud_kv_sync editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
     ("Sharing & meta", "set_meta brand_generator brand_my_generators brand_setup upload_public upload_perchance delete_upload help_tools"),
     ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),

@@ -128,11 +128,11 @@ Undo that last push.
 | Live session | 11 | Yes |
 | Sync & save | 15 | Yes |
 | UI automation | 12 | Yes |
-| Perchance AI | 2 | Yes |
-| Plugins | 12 | Yes |
+| Perchance AI | 4 | Yes |
+| Plugins | 17 | Yes |
 | Account | 20 | Mixed |
 | Sharing & meta | 8 | Mixed |
-| **Total** | **114** | |
+| **Total** | **121** | |
 
 Call `help_tools` for the guided tour.
 
