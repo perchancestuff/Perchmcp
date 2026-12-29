@@ -23,6 +23,12 @@ def audit(model: str, html: str, imported: dict[str, str] | None = None) -> dict
     add("no_console_log", logs == 0, "no console.log" if not logs else f"{logs} console.log call(s)", warn=True)
     secrets = bool(re.search(r"(api[_-]?key|secret|password|access[_-]?token|bearer|private[_-]?key)\s*[:=]\s*['\"][^'\"]{8,}", model + html, re.I))
     add("no_secrets", not secrets, "no hardcoded secret pattern" if not secrets else "possible hardcoded secret; generators are public")
+    _html_noscript = re.sub(r"<(script|style)\b.*?</\1>", "", html, flags=re.S | re.I)
+    _lit = re.findall(r"\[\s*(?:\{|\.\.\.|['\"])|\[[^\]]*,\s*\.\.\.\]", _html_noscript)
+    add("no_literal_brackets", not _lit,
+        "no literal [..] docs outside script" if not _lit else
+        f"{len(_lit)} literal bracket(s) in HTML outside <script>; Perchance evaluates [..], escape or reword",
+        warn=True)
     gate = gate_audit(model, html, imported)
     adult = bool(re.search(r"18\+|\b(?:nsfw|adult)\b", model + html, re.I))
     gate_ok = any(c.get("id") == "gate_present" and c.get("status") == "pass" for c in gate.get("checks",[]))
