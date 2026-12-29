@@ -4515,8 +4515,14 @@ async def forum_login(name: Annotated[str, Field(description='Forum username; pa
       const proof = btoa(t).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");
       return await ask({{op:"login", name, proof}});
     }})()"""
-    result = await SESSION.evaluate(_FORUM_JS.replace("ACTION", action), frame="preview")
-    if isinstance(result, dict) and "result" in result: result = result["result"]
+    result = None
+    for _attempt in range(10):
+        result = await SESSION.evaluate(_FORUM_JS.replace("ACTION", action), frame="preview")
+        if isinstance(result, dict) and "result" in result: result = result["result"]
+        if isinstance(result, dict) and result.get("error") == "starting":
+            await asyncio.sleep(max(0.2, min(3.0, (result.get("retryMs") or 1000) / 1000)))
+            continue
+        break
     if not isinstance(result, dict) or not result.get("ok"):
         return json.dumps(result, ensure_ascii=False, indent=2, default=str)
     store = {k: result.get(k) for k in ("fid","member","name","mod","admin","day","token")}
