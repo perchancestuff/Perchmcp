@@ -2838,9 +2838,14 @@ async def generator_check(name: Annotated[str, Field(description='Existing gener
             refresh_ok=await stage("refresh", refresh("rebuild"))
             ready=False
             if refresh_ok:
-                for _ in range(30):
+                _stable=0
+                for _i in range(40):
                     fr=SESSION._preview_frame()
-                    if fr is not None and not fr.is_detached(): ready=True; break
+                    if fr is not None and not fr.is_detached():
+                        _stable+=1
+                        if _stable>=6: ready=True; break
+                    else:
+                        _stable=0
                     await asyncio.sleep(0.5)
             stages["preview_ready"]={"ok":ready,"passed":ready}
             if refresh_ok and ready:
