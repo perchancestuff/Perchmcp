@@ -2,7 +2,7 @@ import asyncio,json,os,sys,time
 from pathlib import Path
 from mcp import ClientSession,StdioServerParameters
 from mcp.client.stdio import stdio_client
-BRIDGE="forge-bridge"
+BRIDGE="forge-mcp-agent"
 def txt(res): return "\n".join(c.text for c in res.content if c.type=="text")
 async def main():
  once="--once" in sys.argv
@@ -14,8 +14,9 @@ async def main():
    print((await call("start",{"name":BRIDGE}))[:200])
    print("sync",await call("cloud_kv_sync",{}))
    while True:
-    await call("cloud_kv_set",{"folder":"bridge","key":"heartbeat","value_json":json.dumps({"ts":int(time.time()*1000)})})
-    raw=await call("cloud_kv_entries",{"folder":"bridge"})
+    print("poll",time.strftime("%H:%M:%S"),flush=True)
+    await asyncio.wait_for(call("cloud_kv_set",{"folder":"bridge","key":"heartbeat","value_json":json.dumps({"ts":int(time.time()*1000)})}),timeout=20)
+    raw=await asyncio.wait_for(call("cloud_kv_entries",{"folder":"bridge"}),timeout=20)
     try: entries=json.loads(raw).get("value") or []
     except Exception: entries=[]
     jobs=[v for k,v in entries if k.startswith("job:") and isinstance(v,dict) and v.get("status")=="queued"]
@@ -86,5 +87,5 @@ async def main():
      await call("cloud_kv_set",{"folder":"bridge","key":"job:"+job["id"],"value_json":json.dumps(job)})
      print("DONE",job["id"],job["status"])
     if once: break
-    await asyncio.sleep(15)
+    await asyncio.sleep(3)
 asyncio.run(main())
