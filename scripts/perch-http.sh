@@ -16,5 +16,5 @@ done
 [ -n "$HOST" ] || { echo "tunnel failed, see ~/.perch-tunnel.log"; exit 1; }
 echo "Connector URL: https://$HOST/mcp"
 echo "Auth: API key, Authorization: Bearer, token in $TOKEN_FILE"
-PERCH_HTTP_ALLOWED_HOSTS="$HOST" PERCH_HTTP_TOKEN="$(cat "$TOKEN_FILE")" \
+PERCH_HTTP_ALLOWED_HOSTS="$HOST" PERCH_HTTP_CORS_ORIGINS="https://*.perchance.org,https://perchance.org" PERCH_HTTP_TOKEN="$(cat "$TOKEN_FILE")" \
   exec "${PERCH_PYTHON:-$HOME/perch/.venv/bin/python}" server.py --http --profile="$PROFILE"

@@ -29,6 +29,7 @@ class ListNode:
     children: list[str] = field(default_factory=list)
     is_plugin_import: bool = False
     raw_header: str = ""
+    kind: str = "list"  # list | assignment | function
 
 
 class PerchanceDSL:
@@ -42,6 +43,8 @@ class PerchanceDSL:
         re.I,
     )
     BRACKET_EXPR = re.compile(r"\[([^\]]+)\]")
+    ASSIGN_RE = re.compile(r"^([a-zA-Z_$][\w$]*)\s*=(?![=>])\s*(.*)$")
+    FUNC_RE = re.compile(r"^([a-zA-Z_$][\w$]*)\s*\([^)]*\)\s*=>")
 
     def _parse_lists(self, source: str) -> tuple[list[ListNode], list[dict[str, str]], str | None, int]:
         lines = source.splitlines()
@@ -107,6 +110,18 @@ class PerchanceDSL:
                         title = None
                     continue
 
+            # Top-level assignment/function: new node even without blank line
+            fm = self.FUNC_RE.match(stripped)
+            am = None if fm else self.ASSIGN_RE.match(stripped)
+            if fm or am:
+                name = (fm or am).group(1)
+                node = ListNode(name=name, line=i, raw_header=stripped,
+                                kind="function" if fm else "assignment")
+                lists.append(node); current = node; expect_name = False
+                if am and am.group(2):
+                    add_item(node, am.group(2), i)
+                continue
+
             # Continuation: item of current list
             # New lists only start after a blank line (expect_name), so
             # single-word items like "phoenix" stay as items.
@@ -142,6 +157,7 @@ class PerchanceDSL:
                     "item_count": len(node.items),
                     "has_weights": any(w is not None for w in node.weights),
                     "is_import": node.is_plugin_import,
+                        "kind": node.kind,
                     "sample_items": node.items[:5],
                 }
             )

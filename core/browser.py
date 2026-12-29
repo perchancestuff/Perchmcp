@@ -232,6 +232,9 @@ class BrowserSession:
             profile.mkdir(parents=True, exist_ok=True)
             kwargs["viewport"] = {"width": width, "height": height}
             if cand == "firefox":
+                sys_firefox = os.environ.get("PERCH_FIREFOX_PATH") or shutil.which("firefox")
+                if sys_firefox:
+                    kwargs["executable_path"] = sys_firefox
                 kwargs["user_agent"] = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) "
                                         "Gecko/20100101 Firefox/121.0")
             try:

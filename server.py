@@ -4672,14 +4672,54 @@ def _run_http() -> None:
         raise SystemExit("perch: --profile=full over HTTP refused; set PERCH_HTTP_ALLOW_FULL=1 to override")
     mcp.settings.host = _HTTP_HOST
     mcp.settings.port = _HTTP_PORT
+    if _os.environ.get("PERCH_HTTP_STATELESS","").strip().lower() in ("1","true","yes","on"):
+        mcp.settings.stateless_http = True
+        mcp.settings.json_response = True
     allowed = [h.strip() for h in _os.environ.get("PERCH_HTTP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    cors_origins = [o.strip() for o in _os.environ.get("PERCH_HTTP_CORS_ORIGINS", "").split(",") if o.strip()]
     ts = getattr(mcp.settings, "transport_security", None)
-    if ts is not None and allowed:
-        ts.allowed_hosts = allowed
-        ts.allowed_origins = ["https://" + h for h in allowed]
+    if ts is not None and (allowed or cors_origins):
+        if allowed:
+            ts.allowed_hosts = allowed
+        origins = ["https://" + h for h in allowed] + [o for o in cors_origins if "*" not in o]
+        if origins:
+            ts.allowed_origins = origins
     app = mcp.streamable_http_app()
 
+    cors_origins = [o.strip() for o in _os.environ.get("PERCH_HTTP_CORS_ORIGINS", "").split(",") if o.strip()]
+
     async def guarded(scope, receive, send):
+        # Browser MCP clients (e.g. a Perchance gen) need CORS.
+        # Opt-in only: PERCH_HTTP_CORS_ORIGINS=https://perchance.org
+        req_headers = dict(scope.get("headers") or []) if scope.get("type") == "http" else {}
+        origin = req_headers.get(b"origin", b"").decode("latin-1")
+        cors_ok = bool(origin) and any(__import__("fnmatch").fnmatch(origin, o) for o in cors_origins)
+        cors_headers = []
+        if cors_ok:
+            cors_headers = [
+                (b"access-control-allow-origin", origin.encode("latin-1")),
+                (b"access-control-expose-headers", b"Mcp-Session-Id"),
+                (b"access-control-allow-private-network", b"true"),
+                (b"vary", b"Origin"),
+            ]
+        if cors_ok and scope.get("method") == "OPTIONS":
+            await send({"type": "http.response.start", "status": 204,
+                        "headers": cors_headers + [
+                            (b"access-control-allow-methods", b"GET, POST, DELETE, OPTIONS"),
+                            (b"access-control-allow-headers",
+                             b"Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"),
+                            (b"access-control-max-age", b"86400"),
+                            (b"content-length", b"0"),
+                        ]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        if cors_headers:
+            _send = send
+            async def send(message):
+                if message.get("type") == "http.response.start":
+                    message = dict(message)
+                    message["headers"] = list(message.get("headers") or []) + cors_headers
+                await _send(message)
         if scope.get("type") == "http" and scope.get("path") == "/healthz":
             body = b'{"ok": true}'
             await send({"type": "http.response.start", "status": 200,
@@ -4695,6 +4735,9 @@ def _run_http() -> None:
                             "headers": [(b"content-type", b"application/json")]})
                 await send({"type": "http.response.body", "body": body})
                 return
+        if cors_ok:
+            scope = dict(scope)
+            scope["headers"] = [(k, v) for k, v in scope.get("headers") or [] if k != b"origin"]
         await app(scope, receive, send)
 
     import uvicorn

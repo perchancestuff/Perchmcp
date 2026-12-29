@@ -272,6 +272,12 @@ paste `https://your-host.example/mcp`, choose **API key**, send as
 **Authorization: Bearer**, and enter the token. The same URL + header works
 in Claude Code: `claude mcp add --transport http perch https://your-host.example/mcp --header "Authorization: Bearer $PERCH_HTTP_TOKEN"`.
 
+### Perchance generators as MCP clients
+
+A generator can call perch directly. [forge-mcp-client](https://perchance.org/forge-mcp-client) is a Streamable HTTP MCP client plugin (`mcp = {import:forge-mcp-client}`, then `root.mcp().create(url, {fetchImpl: root.superFetch, headers})`), and [forge-mcp-agent](https://perchance.org/forge-mcp-agent) wires it to ai-text-plugin so the model picks tools, calls perch, and answers from results — including editing and pushing its own generator under `--profile=live`.
+
+Browser clients need two opt-ins: `PERCH_HTTP_STATELESS=1` (no session header to lose through superFetch) and `PERCH_HTTP_CORS_ORIGINS=https://*.perchance.org,https://perchance.org`. On Termux, `scripts/perch-agent.sh live` does tunnel + token + both opt-ins and prints the URL to paste into the agent.
+
 The token is the only credential. Anyone holding it can call every tool in
 the profile, including live writes. Rotate it by restarting with a new one.
 
