@@ -24,10 +24,10 @@ def audit(model: str, html: str, imported: dict[str, str] | None = None) -> dict
     secrets = bool(re.search(r"(api[_-]?key|secret|password|access[_-]?token|bearer|private[_-]?key)\s*[:=]\s*['\"][^'\"]{8,}", model + html, re.I))
     add("no_secrets", not secrets, "no hardcoded secret pattern" if not secrets else "possible hardcoded secret; generators are public")
     _html_noscript = re.sub(r"<(script|style)\b.*?</\1>", "", html, flags=re.S | re.I)
-    _lit = re.findall(r"\[\s*(?:\{|\.\.\.|['\"])|\[[^\]]*,\s*\.\.\.\]|\{\s*[A-Za-z_$][\w$]*\s*:", _html_noscript)
+    _lit = re.findall(r"(?<!\\)\[\s*(?:\{|\.\.\.|['\"])|(?<!\\)\[[^\]]*,\s*\.\.\.\]|(?<!\\)\{\s*[A-Za-z_$][\w$]*\s*:|&#0*12[35];", _html_noscript)
     add("no_literal_brackets", not _lit,
         "no literal [..]/{..} docs outside script" if not _lit else
-        f"{len(_lit)} literal bracket/brace(s) in HTML outside <script>; Perchance evaluates brackets and braces, escape as entities or reword",
+        f"{len(_lit)} literal bracket/brace(s) in HTML outside <script>; Perchance evaluates brackets and braces, backslash-escape them or reword; HTML entities decode before parsing",
         warn=True)
     gate = gate_audit(model, html, imported)
     adult = bool(re.search(r"18\+|\b(?:nsfw|adult)\b", model + html, re.I))
