@@ -75,7 +75,7 @@ mcp = FastMCP(
 import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
-_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools shot snapshot batch collab_key collab_link_add collab_link_list collab_link_remove collab_key_regenerate collab_key_delete autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup".split())
+_LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools shot snapshot batch collab_key collab_link_add collab_link_list collab_link_remove collab_key_regenerate collab_key_delete autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup forum_login forum_post forge_kit_add".split())
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _HTTP=_os.environ.get('PERCH_HTTP','').strip().lower() in ('1','true','yes','on')
@@ -4473,6 +4473,104 @@ async def server_message(data: Annotated[str, Field(description='Payload to send
     return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
 
+_FORUM_STORE = _os.path.expanduser("~/.perch-forum.json")
+def _forum_load():
+    try: return json.loads(Path(_FORUM_STORE).read_text())
+    except Exception: return {}
+def _forum_save(d):
+    f = Path(_FORUM_STORE); f.write_text(json.dumps(d)); f.chmod(0o600)
+_FORUM_JS = """async () => {
+  const fid = (Object.keys(localStorage).map(k => /^f3:([^:]+):cfg$/.exec(k)).find(Boolean) || [])[1] || "";
+  if (!fid) return {ok:false, error:"no f3 cfg key: is this a forum generator?"};
+  if (typeof root === 'undefined' || typeof root.createServerSocket !== 'function')
+    return {ok:false, error:"root.createServerSocket missing"};
+  const s = root.createServerSocket();
+  try {
+    await s.opened;
+    const ask = async (req) => JSON.parse(await s.rpc.q(JSON.stringify(req)));
+    const out = await ACTION;
+    return {fid, ...out};
+  } catch (e) { return {ok:false, error:String(e && e.message || e)}; }
+  finally { try { s.close(); } catch (e) {} }
+}"""
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def forum_login(name: Annotated[str, Field(description='Forum username; password read from ~/.perch-forum-pass')]) -> str:
+    """Log into the forum in the live session, store token in ~/.perch-forum.json for forum_post. Password file: read -s PW; printf %s "$PW" > ~/.perch-forum-pass; chmod 600 ~/.perch-forum-pass"""
+    if not SESSION.running: return _err("No live session. Call start first.")
+    pw_file = Path(_os.path.expanduser("~/.perch-forum-pass"))
+    if not pw_file.exists(): return _err("~/.perch-forum-pass missing, create it in Termux first")
+    password = pw_file.read_text().rstrip("\n")
+    action = f"""(async () => {{
+      const name = {json.dumps(name)};
+      const utf8 = new TextEncoder();
+      const key = await crypto.subtle.importKey("raw", utf8.encode({json.dumps(password)}.normalize("NFC")), "PBKDF2", false, ["deriveBits"]);
+      const salt = utf8.encode("forum sign-in 1\\n" + fid + "\\n" + name.trim().toLowerCase());
+      const bits = new Uint8Array(await crypto.subtle.deriveBits({{name:"PBKDF2", hash:"SHA-256", salt, iterations:600000}}, key, 256));
+      let t = ""; for (const b of bits) t += String.fromCharCode(b);
+      const proof = btoa(t).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");
+      return await ask({{op:"login", name, proof}});
+    }})()"""
+    result = await SESSION.evaluate(_FORUM_JS.replace("ACTION", action), frame="preview")
+    if isinstance(result, dict) and "result" in result: result = result["result"]
+    if not isinstance(result, dict) or not result.get("ok"):
+        return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+    store = {k: result.get(k) for k in ("fid","member","name","mod","admin","day","token")}
+    store["generator"] = SESSION.generator_name
+    _forum_save(store)
+    return json.dumps({k: store[k] for k in ("generator","fid","member","name","mod","admin")}, indent=2)
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def forum_post(title: Annotated[str, Field(description='Post title')], body: Annotated[str, Field(description='Post body')], tags: Annotated[str, Field(description='Space-separated tags')] = "", pin: Annotated[bool, Field(description='Pin after posting (mod only)')] = True) -> str:
+    """Post to the forum in the live session using the forum_login token: hello, post with autoSection, optional pin. For release announcements."""
+    if not SESSION.running: return _err("No live session. Call start first.")
+    store = _forum_load()
+    if not store.get("token"): return _err("No stored forum token. Call forum_login first.")
+    action = f"""(async () => {{
+      const hello = await ask({{op:"hello", member:{int(store['member'])}, day:{json.dumps(store['day'])}, token:{json.dumps(store['token'])}}});
+      if (!hello.ok) return {{ok:false, stage:"hello", hello}};
+      const key = [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2,"0")).join("");
+      let post = await ask({{op:"post", key, title:{json.dumps(title)}, body:{json.dumps(body)}, autoSection:true, tags:{json.dumps(tags.split())}, as:{int(store['member'])}}});
+      if (!post.ok && post.error === "ticket") {{
+        const plugin = await root.dynamicImport("ai-text-plugin", "async");
+        const ticket = await plugin.createTicket();
+        post = await ask({{op:"post", key, title:{json.dumps(title)}, body:{json.dumps(body)}, autoSection:true, tags:{json.dumps(tags.split())}, ticket, as:{int(store['member'])}}});
+      }}
+      let pinOut = null;
+      if (post.ok && post.id && {str(pin).lower()}) pinOut = await ask({{op:"pin", post:post.id, on:true, as:{int(store['member'])}}});
+      return {{ok: !!post.ok, day:hello.day, token:hello.token, post, pin:pinOut}};
+    }})()"""
+    result = await SESSION.evaluate(_FORUM_JS.replace("ACTION", action), frame="preview")
+    if isinstance(result, dict) and "result" in result: result = result["result"]
+    if isinstance(result, dict) and result.get("token"):
+        store["day"] = result.pop("day", store.get("day")); store["token"] = result.pop("token")
+        _forum_save(store)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def forge_kit_add(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], alias: Annotated[str, Field(description='List name to bind forge-kit to')] = "kit") -> str:
+    """Add forge-kit to a generator: inserts `kit = {import:forge-kit}` into its workspace main.pjs (after $meta). Gives saveSlots, undo, shareCard, achievements, seed, aiQueue, toast. Local edit only; push_all to publish. Idempotent."""
+    try:
+        if not WORKSPACE.exists(name):
+            await API.pull(name, WORKSPACE.root)
+        path = WORKSPACE.path_for(name) / "main.pjs"
+        text = path.read_text(encoding="utf-8")
+        if "{import:forge-kit}" in text:
+            return _ok(name=name, already=True, note="forge-kit already imported")
+        line = f"{alias} = {{import:forge-kit}}"
+        lines = text.split("\n")
+        insert_at = 0
+        if lines and lines[0].strip() == "$meta":
+            insert_at = 1
+            while insert_at < len(lines) and (lines[insert_at].startswith((" ", "\t")) or not lines[insert_at].strip()):
+                insert_at += 1
+        lines.insert(insert_at, line)
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return _ok(name=name, added=line, line=insert_at + 1,
+                   modules=["saveSlots", "undo", "shareCard", "achievements", "seed", "aiQueue", "toast"],
+                   note="local only; push_all to publish")
+    except Exception as e:
+        return _err(str(e), name=name)
+
+
 TOOL_GROUPS = [
     ("Read & analyze", "pull fetch_generator list_src get_src workspace_status read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list history generator_stats recent_generators community_posts generator_screenshot dynamic_meta stale_check import_graph fetch_generators generator_version inspect"),
     ("Edit locally", "edit_list patch_local fork_generator snapshot_generator write_local write_file_local read_file_local move_src diff_local diff_src diff"),
@@ -4480,9 +4578,9 @@ TOOL_GROUPS = [
     ("Sync & save", "init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo generator_release_prepare generator_release_status generator_release_confirm list_src_live read_src_live write_src_live move_src_live"),
     ("UI automation", "eval_js snapshot shot batch generator_test generator_check click hover type_text press wait set_viewport"),
     ("Perchance AI", "generate_image generate_text ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools"),
-    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys cloud_kv_get cloud_kv_set cloud_kv_entries cloud_kv_delete cloud_kv_sync editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message"),
+    ("Plugins", "super_fetch kv_get kv_set kv_delete kv_keys cloud_kv_get cloud_kv_set cloud_kv_entries cloud_kv_delete cloud_kv_sync editable_set editable_get dynamic_import comments_embed server_set_code server_rpc server_message forge_kit_add"),
     ("Sharing & meta", "set_meta brand_generator brand_my_generators brand_setup upload_public upload_perchance delete_upload help_tools"),
-    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_link_add collab_link_list collab_link_remove collab_key_regenerate collab_key_delete server_state_backup server_state_restore ops_report factory_ship"),
+    ("Account", "check_ownership list_my_generators delete_generator rename_generator set_generator_privacy get_private_notes set_private_notes generator_folders src_revisions diff_patches duplicate_generator create_generator download_generator collab_key collab_link_add collab_link_list collab_link_remove collab_key_regenerate collab_key_delete forum_login forum_post server_state_backup server_state_restore ops_report factory_ship"),
 ]
 
 def _pretty_tools() -> None:
