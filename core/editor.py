@@ -9,6 +9,7 @@ local workspace + explicit user save when possible.
 from __future__ import annotations
 
 import time
+import asyncio
 from typing import Any
 
 from .browser import BrowserSession
@@ -182,7 +183,8 @@ class LiveEditor:
             method = res["result"].get("method")
             want = content.replace("\r\n", "\n").rstrip("\n")
             verified, verify_source, actual_len, diff = False, None, None, None
-            for _ in range(3):
+            for _try in range(12):
+                if _try: await asyncio.sleep(0.5)
                 back = await self.read_live_pane(pane)
                 verify_source = back.get("source")
                 if back.get("ok") and verify_source == "live":

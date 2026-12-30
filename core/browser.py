@@ -625,6 +625,7 @@ class BrowserSession:
                     el.dispatchEvent(new ClipboardEvent('paste',
                         {clipboardData: dt, bubbles: true, cancelable: true}));
                 }""", [selector, nth, text])
+            await self._page.wait_for_timeout(300)
             return {"ok": True, "method": "paste-event", "length": len(text)}
         except Exception as e:
             return {"ok": False, "error": self._redact(str(e))}
