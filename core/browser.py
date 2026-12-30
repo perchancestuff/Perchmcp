@@ -614,8 +614,26 @@ class BrowserSession:
         if not self.running:
             return {"ok": False, "error": "No active session"}
         assert self._page
+        async def _dismiss_draft_picker():
+            try:
+                await self._page.evaluate(
+                    "() => { const d = document.querySelector('[data-draft-picker],[data-draft-toast]');"
+                    " if (d) d.remove(); return !!d; }")
+            except Exception:
+                pass
         try:
-            await self._page.locator(selector).nth(nth).click(timeout=10_000)
+            await _dismiss_draft_picker()
+            # Focus via JS: the editor click point is routinely covered by
+            # the preview iframe, draft picker, or draft toast.
+            focused = await self._page.evaluate(
+                """([sel, nth]) => { const el = document.querySelectorAll(sel)[nth];
+                    if (!el) return false; el.focus();
+                    return document.activeElement === el; }""",
+                [selector, nth])
+            if not focused:
+                await _dismiss_draft_picker()
+                await self._page.locator(selector).nth(nth).click(
+                    timeout=10_000, force=True)
             await self._page.keyboard.press("Control+A")
             await self._page.evaluate(
                 """([sel, nth, text]) => {
