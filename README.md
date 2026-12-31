@@ -140,11 +140,11 @@ Call `help_tools` for the guided tour. See [tool examples](docs/examples.md) for
 
 | Read & analyze | Edit locally | Live session |
 |---|---|---|
-| ![Read & analyze demo](assets/demo-read.gif) | ![Edit locally demo](assets/demo-edit.gif) | ![Live session demo](assets/demo-session.gif) |
+| <img src="assets/demo-read.gif" width="280" alt="Read & analyze demo"> | <img src="assets/demo-edit.gif" width="280" alt="Edit locally demo"> | <img src="assets/demo-session.gif" width="280" alt="Live session demo"> |
 | **Sync & save** | **UI automation** | **Perchance AI** |
-| ![Sync & save demo](assets/demo-sync.gif) | ![UI automation demo](assets/demo-ui.gif) | ![Perchance AI demo](assets/demo-ai.gif) |
+| <img src="assets/demo-sync.gif" width="280" alt="Sync & save demo"> | <img src="assets/demo-ui.gif" width="280" alt="UI automation demo"> | <img src="assets/demo-ai.gif" width="280" alt="Perchance AI demo"> |
 | **Plugins** | **Sharing & meta** | **Account** |
-| ![Plugins demo](assets/demo-plugins.gif) | ![Sharing & meta demo](assets/demo-sharing.gif) | ![Account demo](assets/demo-account.gif) |
+| <img src="assets/demo-plugins.gif" width="280" alt="Plugins demo"> | <img src="assets/demo-sharing.gif" width="280" alt="Sharing & meta demo"> | <img src="assets/demo-account.gif" width="280" alt="Account demo"> |
 
 ### Consolidated tools and full-only legacy names
 
