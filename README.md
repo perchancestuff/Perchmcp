@@ -131,10 +131,10 @@ Undo that last push.
 | Sync & save | 15 | Yes |
 | UI automation | 12 | Yes |
 | Perchance AI | 6 | Yes |
-| Plugins | 17 | Yes |
-| Account | 23 | Mixed |
+| Plugins | 18 | Yes |
+| Account | 25 | Mixed |
 | Sharing & meta | 8 | Mixed |
-| **Total** | **126** | |
+| **Total** | **129** | |
 
 Call `help_tools` for the guided tour.
 
