@@ -136,7 +136,7 @@ Undo that last push.
 | Sharing & meta | 8 | Mixed |
 | **Total** | **129** | |
 
-Call `help_tools` for the guided tour.
+Call `help_tools` for the guided tour. See [tool examples](docs/examples.md) for a demo GIF per group.
 
 ### Consolidated tools and full-only legacy names
 
