@@ -11,8 +11,9 @@ FULL_ONLY = [
     "list_my_generators", "factory_ship", "server_rpc", "create_generator",
     "list_src_live", "read_src_live", "write_src_live", "move_src_live",
     "click", "hover", "type_text", "press", "set_viewport", "wait",
-    "collab_key_regenerate", "collab_key_delete"
 ]
+
+LIVE_ONLY = ["collab_key_regenerate", "collab_key_delete"]
 
 LEGACY_FILE = ["read_file_local", "write_file_local"]
 LEGACY_DIFF = ["diff_local", "diff_src"]
@@ -61,9 +62,9 @@ async def probe(env):
 
 async def main():
     profiles = [
-        ("default", {}, 52),
+        ("default", {}, 62),
         ("core", {"PERCH_PROFILE": "core"}, 18),
-        ("live", {"PERCH_PROFILE": "live"}, 52),
+        ("live", {"PERCH_PROFILE": "live"}, 62),
         ("read-only", {"PERCH_READ_ONLY": "1"}, 11),
     ]
 
@@ -77,6 +78,8 @@ async def main():
         assert ("edit_src_live" in names) == is_live, (label, "edit_src_live")
         assert ("delete_src_live" in names) == is_live, (label, "delete_src_live")
         assert ("autocomplete" in names) == is_live, (label, "autocomplete")
+        for n in LIVE_ONLY:
+            assert (n in names) == is_live, (label, n, "live-only gating")
         assert inspect_result[0] == "ok", (label, inspect_result)
         assert "help_tools" in inspect_result[1], (label, inspect_result)
 
@@ -90,11 +93,11 @@ async def main():
         print(f"{label}: {expected} tools; inspect callable; legacy tools blocked OK")
 
     names, _, _ = await probe({"PERCH_PROFILE": "full"})
-    assert len(names) == 121, len(names)
-    assert set(FULL_ONLY + LEGACY_INSPECT + LEGACY_FILE + LEGACY_DIFF) <= names
+    assert len(names) == 129, len(names)
+    assert set(FULL_ONLY + LIVE_ONLY + LEGACY_INSPECT + LEGACY_FILE + LEGACY_DIFF) <= names
     assert {"inspect_src_live", "edit_src_live", "delete_src_live", "autocomplete"} <= names
     assert "inspect" in names
-    print("full: 121 tools; legacy operations retained OK")
+    print("full: 129 tools; legacy operations retained OK")
 
 if __name__ == "__main__":
     asyncio.run(main())
