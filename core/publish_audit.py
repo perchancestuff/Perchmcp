@@ -4,6 +4,24 @@ import re
 from typing import Any
 from core.gate_audit import audit as gate_audit
 
+
+# Official Perchance agent-docs skills (ai-agent.perchance.org/docs/index.json,
+# hash 445ce1df92929017). Import name -> skill doc path for read_docs.
+OFFICIAL_SKILLS = {
+    "ai-text-plugin", "comments-plugin", "dynamic-metadata", "kv-plugin",
+    "music-generation", "perchance-platform", "secret-plugin",
+    "server-plugin", "super-fetch-plugin", "text-to-image-plugin",
+    "upload-plugin",
+}
+
+def docs_hints(model: str, imported: dict[str, str] | None = None) -> list[dict[str, str]]:
+    names = set(re.findall(r"\{import:([a-z0-9-]+)\}", model or ""))
+    names |= set((imported or {}).keys())
+    return [{"plugin": n,
+             "read_docs": f"skills/{n}.md",
+             "url": f"https://ai-agent.perchance.org/docs/skills/{n}.md"}
+            for n in sorted(names & OFFICIAL_SKILLS)]
+
 def audit(model: str, html: str, imported: dict[str, str] | None = None) -> dict[str, Any]:
     model = model if isinstance(model,str) else ""
     html = html if isinstance(html,str) else ""
@@ -38,4 +56,6 @@ def audit(model: str, html: str, imported: dict[str, str] | None = None) -> dict
     passed = sum(1 for c in checks if c["status"] == "pass")
     return {"ok": True, "score": f"{passed}/{len(checks)}", "checks": checks,
             "gate_score": gate["score"],
-            "note": "Checklist only; source is public, anyone can pull it."}
+            "docs_hints": docs_hints(model, imported),
+            "note": "Checklist only; source is public, anyone can pull it. "
+                    "docs_hints: official skill docs via perchance_agent read_docs."}
