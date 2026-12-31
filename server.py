@@ -1827,7 +1827,8 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
               stopVis:!!g('aiAgentStopBtn')?.offsetParent,
               queue:(g('aiAgentQueueRowEl')?.innerText||'').trim(),
               intake:(g('aiAgentIntakeStatusEl')?.innerText||'').trim(),
-              above:(g('aiAgentAboveRowEl')?.innerText||'').trim()};
+              above:(g('aiAgentAboveRowEl')?.innerText||'').trim(),
+                        raw:(window.__perchHelperFrames||[]).slice(-20)};
     })()
     """ % before
     busy_status = _HELPER_BUSY_STATUS
@@ -1847,13 +1848,14 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
                            note="Draft only. Review, then save_live to keep.")
                 if st.get("above"): out["panel_warnings"] = st["above"]
                 if st.get("status"): out["status"] = st["status"]
+                if st.get("raw"): out["raw_status"] = st["raw"]
                 return _ok(**out)
         else:
             stable=0
         last=st.get("len",-1)
     return _err(f"AI Helper did not settle within {timeout_s}s",
                 partial=(st.get("reply") or "")[-4000:],
-                status=st.get("status", []), queue=st.get("queue",""), saved=False)
+                status=st.get("status", []), raw_status=st.get("raw", []), queue=st.get("queue",""), saved=False)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))

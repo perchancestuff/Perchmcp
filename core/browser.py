@@ -17,6 +17,64 @@ from typing import Any, Literal
 
 EngineName = Literal["firefox", "chromium", "chrome", "webkit"]
 
+# Raw AI Helper frame capture. The editor client masks server status text
+# before display ("continuing on <model>" -> "continuing..."), so perch hooks
+# EventSource via an init script and keeps only status/provider/result-note/
+# error/connected records: text truncated, no ids, no routing keys, no reply
+# or tool content. ai_helper_ask surfaces these as raw_status.
+_HELPER_FRAME_HOOK = r"""
+(() => {
+  if (window.__perchHelperHook) return;
+  window.__perchHelperHook = true;
+  const frames = [];
+  window.__perchHelperFrames = frames;
+  const Orig = window.EventSource;
+  if (!Orig) return;
+  function keep(m) {
+    try {
+      if (!m || typeof m !== 'object') return;
+      let rec = null;
+      if (m.t === 'event' && m.ev) {
+        const ev = m.ev;
+        if (ev.type === 'status') rec = {kind: 'status', text: String(ev.text || '').slice(0, 300),
+          reason: ev.reason ? String(ev.reason).slice(0, 120) : undefined};
+        else if (ev.type === 'provider-accepted' || ev.type === 'thinking-hidden')
+          rec = {kind: ev.type, state: ev.state || undefined};
+      } else if (m.t === 'result' && (m.note || m.extraInfo)) {
+        rec = {kind: 'result',
+          note: m.note ? String(m.note).slice(0, 300) : undefined,
+          extraInfo: m.extraInfo ? String(m.extraInfo).slice(0, 300) : undefined};
+      } else if (m.t === 'error') {
+        rec = {kind: 'error', text: String(m.error || '').slice(0, 300)};
+      } else if (m.t === 'connected') {
+        rec = {kind: 'connected', busy: !!m.busy};
+      }
+      if (rec) {
+        rec.at = Date.now();
+        frames.push(rec);
+        if (frames.length > 200) frames.splice(0, frames.length - 200);
+      }
+    } catch (e) {}
+  }
+  function Wrapped(url, opts) {
+    const es = new Orig(url, opts);
+    try {
+      const u = String(url);
+      if (u.includes('aiAgent') || u.includes('ai-agent')) {
+        es.addEventListener('message', e => { try { keep(JSON.parse(e.data)); } catch (_) {} });
+      }
+    } catch (e) {}
+    return es;
+  }
+  Wrapped.prototype = Orig.prototype;
+  Wrapped.CONNECTING = Orig.CONNECTING;
+  Wrapped.OPEN = Orig.OPEN;
+  Wrapped.CLOSED = Orig.CLOSED;
+  Object.defineProperty(window, 'EventSource', {value: Wrapped, writable: true, configurable: true});
+})();
+"""
+
+
 
 class BrowserSession:
     """
@@ -252,6 +310,10 @@ class BrowserSession:
         try:
             self._page = self._context.pages[0] if self._context.pages else await self._context.new_page()
             self._attach_console_listeners()
+            try:
+                await self._context.add_init_script(_HELPER_FRAME_HOOK)
+            except Exception:
+                pass
             try:
                 cdp = await self._context.new_cdp_session(self._page)
                 await cdp.send("Network.enable")
