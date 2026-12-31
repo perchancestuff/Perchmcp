@@ -1894,10 +1894,24 @@ async def perchance_agent(tool: Annotated[str, Field(description='Official bridg
           try { const r=await a.call(%s, %s);
                 const s=JSON.stringify(r) ?? 'null';
                 return {ok:true, json:s.slice(0,60000), truncated:s.length>60000};
-          } catch(e) { return {ok:false, error:String(e?.message||e)}; } })()""" % (
+          } catch(e) { return {ok:false, error:String(e?.message||e), code:(e&&e.code)||(e&&e.name)||null}; } })()""" % (
             json.dumps(name), json.dumps(a))
         r = await SESSION.evaluate(js, frame="page")
         return r.get("result") or {"ok": False, "error": r.get("error", "evaluate failed")}
+    def _bridge_error(msg, code=None):
+        text = f"{code or ''} {msg or ''}".upper()
+        if "HELPER_BUSY" in text or "BUSY" in text:
+            return _err(msg or "bridge busy", tool=tool, code="HELPER_BUSY",
+                        retryable=True,
+                        hint="Official helper is mid-task; wait, then retry. "
+                             "Do not start a parallel bridge call.")
+        if "FILE_CONFLICT" in text or "CONFLICT" in text:
+            return _err(msg or "file conflict", tool=tool, code="FILE_CONFLICT",
+                        retryable=False,
+                        hint="Draft diverged from editor/remote. Re-read the file "
+                             "via the bridge, merge, then retry; or ai_helper_reset_draft.")
+        return _err(msg or "bridge call failed", tool=tool, code=code)
+
     t0 = time.time()
     res = await call(tool, args)
     while res.get("ok") and not res.get("truncated"):
@@ -1906,6 +1920,8 @@ async def perchance_agent(tool: Annotated[str, Field(description='Official bridg
         except Exception:
             break
         if not (isinstance(parsed, dict) and parsed.get("pending") and parsed.get("jobId")):
+            if isinstance(parsed, dict) and (parsed.get("error") or parsed.get("code")):
+                return _bridge_error(parsed.get("error"), parsed.get("code"))
             return _ok(tool=tool, seconds=round(time.time()-t0), result=parsed)
         if time.time()-t0 > timeout_s:
             return _err(f"{tool} still pending after {timeout_s}s", jobId=parsed["jobId"])
@@ -1914,7 +1930,7 @@ async def perchance_agent(tool: Annotated[str, Field(description='Official bridg
     if res.get("ok"):
         return _ok(tool=tool, seconds=round(time.time()-t0), truncated=True,
                    result_json=res.get("json", ""))
-    return _err(res.get("error", "bridge call failed"), tool=tool)
+    return _bridge_error(res.get("error"), res.get("code"))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
 @_serialize_live
