@@ -8,6 +8,7 @@ local workspace + explicit user save when possible.
 
 from __future__ import annotations
 
+import hashlib
 import time
 import asyncio
 from typing import Any
@@ -20,8 +21,21 @@ class LiveEditor:
     def __init__(self, session: BrowserSession, workspace: Workspace):
         self.session = session
         self.workspace = workspace
+        # (generator, pane) -> sha256 of last live content perch read/wrote.
+        # A mismatch at write time means a human edited the pane by hand
+        # (official bridge calls this userEditedFiles).
+        self._last_known: dict[tuple[str, str], str] = {}
 
-    async def read_live_pane(self, pane: str = "model") -> dict[str, Any]:
+    @staticmethod
+    def _pane_key(pane: str) -> str:
+        return "model" if pane in ("model", "main", "lists") else "output"
+
+    @staticmethod
+    def _content_hash(text: str) -> str:
+        return hashlib.sha256(
+            text.replace("\r\n", "\n").rstrip("\n").encode()).hexdigest()
+
+    async def read_live_pane(self, pane: str = "model", *, _track: bool = True) -> dict[str, Any]:
         """
         Attempt to read current editor pane content via page JS.
         Falls back to local workspace if live read fails.
@@ -86,6 +100,9 @@ class LiveEditor:
             res = await self.session.evaluate(js, frame="page")
             if res.get("ok") and res.get("result") is not None:
                 text = str(res["result"])
+                if _track and self.session.generator_name:
+                    self._last_known[(self.session.generator_name,
+                                      self._pane_key(pane))] = self._content_hash(text)
                 return {
                     "ok": True,
                     "source": "live",
@@ -122,6 +139,23 @@ class LiveEditor:
         if pane not in ("model", "main", "lists", "output", "html", "index"):
             return {"ok": False, "error": f"unknown pane: {pane!r}"}
         name = self.session.generator_name
+        drift = None
+        if name and self.session.running:
+            cur = await self.read_live_pane(pane, _track=False)
+            if cur.get("ok") and cur.get("source") == "live":
+                key = (name, self._pane_key(pane))
+                cur_hash = self._content_hash(str(cur.get("content", "")))
+                known = self._last_known.get(key)
+                if known is None:
+                    self._last_known[key] = cur_hash
+                elif cur_hash != known and cur_hash != self._content_hash(content):
+                    backup = (self.workspace.gen_dir(name)
+                              / f".perch-drift-{key[1]}-{int(time.time())}.txt")
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    backup.write_text(str(cur.get("content", "")), encoding="utf-8")
+                    drift = {"pane": key[1], "backup": str(backup),
+                             "note": "Live pane was edited outside perch since "
+                                     "last read/write; overwritten text preserved."}
         if name:
             self.workspace.write_pane(name, pane, content)
 
@@ -195,6 +229,8 @@ class LiveEditor:
                         i = next((k for k in range(min(len(actual),len(want))) if actual[k]!=want[k]), min(len(actual),len(want)))
                         diff = {"at": i, "want": repr(want[max(0,i-40):i+40]), "actual": repr(actual[max(0,i-40):i+40])}
                     if verified:
+                        if name:
+                            self._last_known[(name, self._pane_key(pane))] =                                 self._content_hash(content)
                         break
             return {
                 "ok": verified,
@@ -208,6 +244,7 @@ class LiveEditor:
                 "actual_chars": actual_len,
                 "diff": diff,
                 "workspace_updated": bool(name),
+                **({"user_edited": drift} if drift else {}),
                 **({} if verified else {"error": "Live write did not verify on read-back",
                     "hint": "Workspace copy is correct. Live pane may have normalized, truncated, or rejected the write."}),
             }
@@ -217,6 +254,7 @@ class LiveEditor:
             "error": "Live write failed",
             "eval": res,
             "workspace_updated": bool(name),
+            **({"user_edited": drift} if drift else {}),
             "hint": "Content is in local workspace. Paste manually or retry after UI settles.",
         }
 
