@@ -76,6 +76,17 @@ import os as _os
 _READ_ONLY=set("pull inspect read_local outline analyze_lists audit_age_gate audit_publish grep_source find_list diff generator_screenshot".split())
 _CORE=_READ_ONLY|set("edit_list patch_local write_local move_src fork_generator snapshot_generator set_meta".split())
 _LIVE=_CORE|set("start status stop navigate read_live write_live copy_lines init_src_draft inspect_src_live edit_src_live delete_src_live push_src push_all save_live undo patch_live refresh console_errors eval_js ai_helper_ask ai_helper_reset_draft perchance_agent perchance_agent_tools shot snapshot batch collab_key collab_link_add collab_link_list collab_link_remove collab_key_regenerate collab_key_delete autocomplete generator_test generator_check generator_release_prepare generator_release_status generator_release_confirm brand_generator brand_my_generators brand_setup forum_login forum_post forge_kit_add".split())
+# Prefixes from aiAgentClient.js CLIENT_STATUS (2026-12-31): model
+# migration/fallback and recovery lines are busy, not idle. Without
+# these, "upgrading chat to the new AI model..." reads as settled.
+_HELPER_BUSY_STATUS = ("waiting for a free slot", "starting", "queued", "composing",
+                      "continuing", "resuming", "ai hiccup", "condensing",
+                      "the conversation is getting long", "saving",
+                      "the ai is handling", "delivery of your message",
+                      "your message may have started", "recovering a request",
+                      "the ai service is restarting", "the ai service restarted",
+                      "retrying", "still sending", "upgrading chat",
+                      "switching", "returning chat", "repairing chat")
 _PROFILE=_os.environ.get("PERCH_PROFILE","live").lower()
 _READONLY=False
 _HTTP=_os.environ.get('PERCH_HTTP','').strip().lower() in ('1','true','yes','on')
@@ -1819,7 +1830,7 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
               above:(g('aiAgentAboveRowEl')?.innerText||'').trim()};
     })()
     """ % before
-    busy_status = ("waiting for a free slot", "starting", "queued")
+    busy_status = _HELPER_BUSY_STATUS
     t0=time.time(); last=-1; stable=0; st={}
     while time.time()-t0 < timeout_s:
         await asyncio.sleep(2)
@@ -1835,6 +1846,7 @@ async def ai_helper_ask(prompt: Annotated[str, Field(description='Plain-English 
                            seconds=round(time.time()-t0), saved=False,
                            note="Draft only. Review, then save_live to keep.")
                 if st.get("above"): out["panel_warnings"] = st["above"]
+                if st.get("status"): out["status"] = st["status"]
                 return _ok(**out)
         else:
             stable=0

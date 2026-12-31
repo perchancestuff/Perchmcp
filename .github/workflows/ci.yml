@@ -28,6 +28,8 @@ jobs:
         run: python tests/test_profiles.py
       - name: Dispatch / profile blocking
         run: python tests/test_dispatch.py
+      - name: Helper status busy detection
+        run: python tests/test_helper_status.py
       - name: HTTP transport (auth, refusals)
         run: python tests/test_http_transport.py
       - name: test_brand_hardening
