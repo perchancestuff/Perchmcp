@@ -4273,8 +4273,8 @@ async def help_tools() -> str:
         "profiles": {
             "read-only": "11 tools; browser-free, no eval, no remote writes. Local workspace cache updates are permitted only through pull/auto-pull. generator_screenshot is a documented local JPEG artifact-write exception.",
             "core": "18 tools; read-only capabilities plus local workspace editing.",
-            "live": "54 tools; default profile, adds browser session, live editor, sync, and release workflows.",
-            "full": "116 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
+            "live": "62 tools; default profile, adds browser session, live editor, sync, and release workflows.",
+            "full": "129 tools; explicit opt-in for legacy tools, UI primitives, account/admin, and plugin operations."
         },
         "read_source": "pull (include_src when needed) → inspect(operation=...) / outline / analyze_lists / grep_source / read_local / find_list",
         "inspection": "inspect(operation=..., args_json=...) consolidates browser-free analysis. Its operations do not auto-pull.",
