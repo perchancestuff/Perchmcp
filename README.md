@@ -138,6 +138,14 @@ Undo that last push.
 
 Call `help_tools` for the guided tour. See [tool examples](docs/examples.md) for a demo GIF per group.
 
+| Read & analyze | Edit locally | Live session |
+|---|---|---|
+| ![Read & analyze demo](assets/demo-read.gif) | ![Edit locally demo](assets/demo-edit.gif) | ![Live session demo](assets/demo-session.gif) |
+| **Sync & save** | **UI automation** | **Perchance AI** |
+| ![Sync & save demo](assets/demo-sync.gif) | ![UI automation demo](assets/demo-ui.gif) | ![Perchance AI demo](assets/demo-ai.gif) |
+| **Plugins** | **Sharing & meta** | **Account** |
+| ![Plugins demo](assets/demo-plugins.gif) | ![Sharing & meta demo](assets/demo-sharing.gif) | ![Account demo](assets/demo-account.gif) |
+
 ### Consolidated tools and full-only legacy names
 
 The live profile uses `inspect_src_live(operation="list"|"read")` and
