@@ -274,8 +274,49 @@ class LiveEditor:
         if not name:
             return {"ok": False, "error": "No generator in session"}
 
+        # Rebase onto drifted live content: if the pane changed outside
+        # perch since our last read/write, patch that text so the hand
+        # edit survives instead of being overwritten from stale workspace.
+        rebased = None
+        live_text_seen = None
+        text = None
+        source = None
+        if self.session.running and old:
+            live = await self.read_live_pane(pane, _track=False)
+            if live.get("ok") and live.get("source") == "live":
+                live_text = str(live.get("content", ""))
+                live_text_seen = live_text
+                key = (name, self._pane_key(pane))
+                known = self._last_known.get(key)
+                ws_text = (self.workspace.read_pane(name, pane)
+                           if self.workspace.exists(name) else None)
+                if (known is not None
+                        and self._content_hash(live_text) != known
+                        and (ws_text is None
+                             or self._content_hash(live_text)
+                             != self._content_hash(ws_text))):
+                    if old not in live_text:
+                        backup = (self.workspace.gen_dir(name)
+                                  / f".perch-drift-{key[1]}-{int(time.time())}.txt")
+                        backup.parent.mkdir(parents=True, exist_ok=True)
+                        backup.write_text(live_text, encoding="utf-8")
+                        return {"ok": False,
+                                "error": "old_string not found in drifted live pane",
+                                "source": "live",
+                                "user_edited": {"pane": key[1],
+                                                "backup": str(backup)},
+                                "hint": "Pane was edited outside perch and the "
+                                        "patch target is gone from live text. "
+                                        "Nothing written; re-read live and re-patch."}
+                    text, source = live_text, "live_rebased"
+                    rebased = {"pane": key[1],
+                               "note": "Live pane was edited outside perch; "
+                                       "patch applied on top of that edit."}
+                    self._last_known[key] = self._content_hash(live_text)
         # Prefer workspace for reliable text ops
-        if self.workspace.exists(name):
+        if text is not None:
+            pass
+        elif self.workspace.exists(name):
             text = self.workspace.read_pane(name, pane)
             source = "workspace"
         else:
@@ -287,6 +328,9 @@ class LiveEditor:
 
         if not old:
             return {"ok": False, "error": "old_string is empty", "source": source}
+        if old not in text and live_text_seen and old in live_text_seen:
+            # Workspace copy is stale; the patch target only exists live.
+            text, source = live_text_seen, "live_fallback"
         if old not in text:
             return {
                 "ok": False,
@@ -308,6 +352,7 @@ class LiveEditor:
             "ok": write.get("ok", False),
             "replacements": count if replace_all else min(1, count),
             "source_read": source,
+            **({"rebased_onto_user_edit": rebased} if rebased else {}),
             "write": write,
             "ms": int((time.perf_counter() - t0) * 1000),
         }

@@ -1704,7 +1704,7 @@ async def patch_live(
     new_string: Annotated[str, Field(description='Replacement text')],
     replace_all: Annotated[bool, Field(description='Replace every occurrence instead of requiring a unique match')] = False,
 ) -> str:
-    """Patch exact text in a live editor pane, workspace-backed so the edit persists and is verified by read-back. old_string must match uniquely unless replace_all is true; fails without changing anything if not found. Prefer patch_local for offline edits, write_live to replace a whole pane. Exact text patch in live editor. Not patch_local, which edits disk only."""
+    """Patch exact text in a live editor pane, workspace-backed so the edit persists and is verified by read-back. old_string must match uniquely unless replace_all is true; fails without changing anything if not found. If the pane was hand-edited in the browser since perch last read it, the patch rebases onto that live text (rebased_onto_user_edit) instead of overwriting it; if the hand edit removed old_string, it conflicts and writes nothing. Prefer patch_local for offline edits, write_live to replace a whole pane. Exact text patch in live editor. Not patch_local, which edits disk only."""
     return json.dumps(
         await EDITOR.apply_patch(pane, old_string, new_string, replace_all=replace_all),
         ensure_ascii=False,

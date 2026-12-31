@@ -39,6 +39,27 @@ async def main():
         # First sight of output pane: no false drift
         w3 = await ed.write_live_pane("output", "new html")
         assert w3["ok"] and "user_edited" not in w3, w3
+        # patch_live rebases onto a hand edit instead of clobbering it
+        await ed.read_live_pane("model")
+        fake.panes[0] = "v4 from perch + HAND NOTE"
+        pr = await ed.apply_patch("model", "v4", "v5")
+        assert pr["ok"] and pr["source_read"] == "live_rebased", pr
+        assert "rebased_onto_user_edit" in pr, pr
+        assert "user_edited" not in pr["write"], pr
+        assert fake.panes[0] == "v5 from perch + HAND NOTE", fake.panes[0]
+
+        # patch target removed by hand edit: conflict, nothing written
+        fake.panes[0] = "completely rewritten by human"
+        pr2 = await ed.apply_patch("model", "v5", "v6")
+        assert not pr2["ok"] and "drifted" in pr2["error"], pr2
+        assert fake.panes[0] == "completely rewritten by human", fake.panes[0]
+        assert pathlib.Path(pr2["user_edited"]["backup"]).read_text() == fake.panes[0]
+
+        # no drift: normal path unchanged
+        await ed.read_live_pane("model")
+        pr3 = await ed.apply_patch("model", "rewritten", "redone")
+        assert pr3["ok"] and "rebased_onto_user_edit" not in pr3, pr3
+
     print("editor drift ok")
 
 asyncio.run(main())
