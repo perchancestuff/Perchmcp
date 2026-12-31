@@ -30,6 +30,28 @@ Built for long agent sessions that don’t lose context.
 
 ![perch demo](assets/demo-live.gif)
 
+| Read & analyze | 23 | No |
+| Edit locally | 11 | No |
+| Live session | 11 | Yes |
+| Sync & save | 15 | Yes |
+| UI automation | 12 | Yes |
+| Perchance AI | 6 | Yes |
+| Plugins | 18 | Yes |
+| Account | 25 | Mixed |
+| Sharing & meta | 8 | Mixed |
+| **Total** | **129** | |
+
+Call `help_tools` for the guided tour. See [tool examples](docs/examples.md) for a demo GIF per group.
+
+| Read & analyze | Edit locally | Live session |
+|---|---|---|
+| <img src="assets/demo-read.gif" width="280" alt="Read & analyze demo"> | <img src="assets/demo-edit.gif" width="280" alt="Edit locally demo"> | <img src="assets/demo-session.gif" width="280" alt="Live session demo"> |
+| **Sync & save** | **UI automation** | **Perchance AI** |
+| <img src="assets/demo-sync.gif" width="280" alt="Sync & save demo"> | <img src="assets/demo-ui.gif" width="280" alt="UI automation demo"> | <img src="assets/demo-ai.gif" width="280" alt="Perchance AI demo"> |
+| **Plugins** | **Sharing & meta** | **Account** |
+| <img src="assets/demo-plugins.gif" width="280" alt="Plugins demo"> | <img src="assets/demo-sharing.gif" width="280" alt="Sharing & meta demo"> | <img src="assets/demo-account.gif" width="280" alt="Account demo"> |
+
+
 ## Why perch exists
 
 Most tools treat Perchance generators as black boxes.  
@@ -125,26 +147,6 @@ Undo that last push.
 
 | Group | Count | Browser? |
 |-------|-------|----------|
-| Read & analyze | 23 | No |
-| Edit locally | 11 | No |
-| Live session | 11 | Yes |
-| Sync & save | 15 | Yes |
-| UI automation | 12 | Yes |
-| Perchance AI | 6 | Yes |
-| Plugins | 18 | Yes |
-| Account | 25 | Mixed |
-| Sharing & meta | 8 | Mixed |
-| **Total** | **129** | |
-
-Call `help_tools` for the guided tour. See [tool examples](docs/examples.md) for a demo GIF per group.
-
-| Read & analyze | Edit locally | Live session |
-|---|---|---|
-| <img src="assets/demo-read.gif" width="280" alt="Read & analyze demo"> | <img src="assets/demo-edit.gif" width="280" alt="Edit locally demo"> | <img src="assets/demo-session.gif" width="280" alt="Live session demo"> |
-| **Sync & save** | **UI automation** | **Perchance AI** |
-| <img src="assets/demo-sync.gif" width="280" alt="Sync & save demo"> | <img src="assets/demo-ui.gif" width="280" alt="UI automation demo"> | <img src="assets/demo-ai.gif" width="280" alt="Perchance AI demo"> |
-| **Plugins** | **Sharing & meta** | **Account** |
-| <img src="assets/demo-plugins.gif" width="280" alt="Plugins demo"> | <img src="assets/demo-sharing.gif" width="280" alt="Sharing & meta demo"> | <img src="assets/demo-account.gif" width="280" alt="Account demo"> |
 
 ### Consolidated tools and full-only legacy names
 
