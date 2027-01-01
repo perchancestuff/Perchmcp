@@ -438,12 +438,22 @@ class LiveEditor:
     async def init_src_draft(self) -> dict[str, Any]:
         """Initialize srcState working set (new local draft if none). No server save."""
         res = await self._src_eval("""async () => {
-            const ss = window.srcState;
-            if (!ss) return {ok:false, error:'window.srcState missing'};
+            let ss = window.srcState;
+            for (let _i = 0; !ss && _i < 60; _i++) {
+                await new Promise(r => setTimeout(r, 500));
+                ss = window.srcState;
+            }
+            if (!ss) return {ok:false, error:'window.srcState missing after 30s wait'};
             await ss.ready();
-            let created = false;
-            if (!ss.getDraftId()) { await ss.newDraft(); await ss.ready(); created = true; }
-            return {ok:true, created, draft_id: ss.getDraftId(),
+            let created = false, collab = false;
+            if (!ss.getDraftId()) {
+                try { await ss.newDraft(); await ss.ready(); created = true; }
+                catch (e) {
+                    if (!String((e && e.message) || e).includes('live collaboration')) throw e;
+                    collab = true;
+                }
+            }
+            return {ok:true, created, collab, draft_id: ss.getDraftId(),
                     generator: ss.generatorName(), files: ss.list()};
         }""")
         return res.get("result") or {"ok": False, "error": res.get("error")}
@@ -453,8 +463,12 @@ class LiveEditor:
         if not init.get("ok"):
             return {"ok": False, "error": "init_src_draft failed", "init": init}
         res = await self._src_eval("""async () => {
-            const ss = window.srcState;
-            if (!ss) return {ok:false, error:'window.srcState missing'};
+            let ss = window.srcState;
+            for (let _i = 0; !ss && _i < 60; _i++) {
+                await new Promise(r => setTimeout(r, 500));
+                ss = window.srcState;
+            }
+            if (!ss) return {ok:false, error:'window.srcState missing after 30s wait'};
             return {ok:true, files: ss.list(),
                     file_count: typeof ss.fileCount==='function' ? ss.fileCount() : ss.fileCount,
                     total_bytes: typeof ss.totalBytes==='function' ? ss.totalBytes() : ss.totalBytes,
@@ -469,8 +483,12 @@ class LiveEditor:
         if not init.get("ok"):
             return {"ok": False, "error": "init_src_draft failed", "init": init}
         res = await self._src_eval(f"""async () => {{
-            const ss = window.srcState;
-            if (!ss) return {{ok:false, error:'window.srcState missing'}};
+            let ss = window.srcState;
+            for (let _i = 0; !ss && _i < 60; _i++) {{
+                await new Promise(r => setTimeout(r, 500));
+                ss = window.srcState;
+            }}
+            if (!ss) return {{ok:false, error:'window.srcState missing after 30s wait'}};
             const data = await ss.readFile({json.dumps(path)});
             if (data == null) return {{ok:false, error:'not found'}};
             let bytes;
@@ -509,17 +527,27 @@ class LiveEditor:
             if r.get("ok") and r.get("source") == "live":
                 captured[pane] = r.get("content") or ""
         ensure = await self._src_eval("""async () => {
-            const ss = window.srcState;
-            if (!ss) return {ok:false, error:'window.srcState missing'};
-            await ss.ready();
-            if (!ss.getDraftId()) {
-                const drafts = await ss.listDrafts();
-                const named = drafts.find(d => d.id);
-                if (named) await ss.switchDraft(named.id);
-                else await ss.newDraft();
-                await ss.ready();
+            let ss = window.srcState;
+            for (let _i = 0; !ss && _i < 60; _i++) {
+                await new Promise(r => setTimeout(r, 500));
+                ss = window.srcState;
             }
-            return {ok:true, draft_id:ss.getDraftId()};
+            if (!ss) return {ok:false, error:'window.srcState missing after 30s wait'};
+            await ss.ready();
+            let collab = false;
+            if (!ss.getDraftId()) {
+                try {
+                    const drafts = await ss.listDrafts();
+                    const named = drafts.find(d => d.id);
+                    if (named) await ss.switchDraft(named.id);
+                    else await ss.newDraft();
+                    await ss.ready();
+                } catch (e) {
+                    if (!String((e && e.message) || e).includes('live collaboration')) throw e;
+                    collab = true;
+                }
+            }
+            return {ok:true, collab, draft_id:ss.getDraftId()};
         }""")
         eres = ensure.get("result") or {}
         if not eres.get("ok"):
@@ -534,8 +562,12 @@ class LiveEditor:
                     return {"ok": False, "error": f"pane restore failed: {pane}", "write": w}
                 restored.append(pane)
         res = await self._src_eval("""async () => {
-            const ss = window.srcState;
-            if (!ss) return {ok:false, error:'window.srcState missing'};
+            let ss = window.srcState;
+            for (let _i = 0; !ss && _i < 60; _i++) {
+                await new Promise(r => setTimeout(r, 500));
+                ss = window.srcState;
+            }
+            if (!ss) return {ok:false, error:'window.srcState missing after 30s wait'};
             await ss.ready();
             await ss.prepareForSave();
             if (window.recomputeSaveState) window.recomputeSaveState();
@@ -544,16 +576,34 @@ class LiveEditor:
             if (block) return {ok:false, error:block, draft_id:ss.getDraftId()};
             if (!window.app || !window.app.saveGenerator)
                 return {ok:false, error:'app.saveGenerator missing'};
+            const _cap = {save_api:null, derived_api:null, meta_published:null};
+            const _of = window.fetch;
+            window.fetch = async (...a) => {
+              const url = String((a[0] && a[0].url) || a[0] || '');
+              const isSave = url.endsWith('/api/save');
+              const isDerived = url.endsWith('/api/saveGeneratorDerivedData');
+              if (isDerived) { try { _cap.meta_published = JSON.parse(a[1].body).generatorMetaData || null; } catch(e) {} }
+              const r = await _of(...a);
+              if (isSave || isDerived) { try { const j = await r.clone().json();
+                if (isSave) _cap.save_api = {status:j.status, time:j.time, save_count:j.saveCount, source_revision:j.sourceRevision};
+                else _cap.derived_api = {status:j.status};
+              } catch(e) {} }
+              return r;
+            };
             let ret, err = null;
             try { ret = await window.app.saveGenerator(); }
             catch (e) { err = String(e); }
             for (let i=0;i<15;i++) {
-                if (window.perchanceSaveState === 'saved' && !ss.isDirty()) break;
+                if (window.perchanceSaveState === 'saved' && !ss.isDirty() && (!_cap.save_api || _cap.derived_api)) break;
                 await new Promise(r=>setTimeout(r,2000));
             }
+            window.fetch = _of;
             return {ok: window.perchanceSaveState==='saved' && !ss.isDirty(),
                 ret: String(ret), err, state: window.perchanceSaveState,
-                dirty: ss.isDirty(), draft_id: ss.getDraftId(), files: ss.list()};
+                dirty: ss.isDirty(), draft_id: ss.getDraftId(),
+                    server_saved: !!(_cap.save_api && _cap.save_api.status === 'saved'),
+                    save_api: _cap.save_api, derived_api: _cap.derived_api,
+                    meta_published: _cap.meta_published, files: ss.list()};
         }""")
         out = res.get("result") or {"ok": False, "error": res.get("error")}
         out["restored_panes"] = restored
@@ -578,8 +628,12 @@ class LiveEditor:
             return {"ok": False, "error": "init_src_draft failed", "init": init}
         b64 = base64.b64encode(raw).decode()
         res = await self._src_eval(f"""async () => {{
-            const ss = window.srcState;
-            if (!ss) return {{ok:false, error:'window.srcState missing'}};
+            let ss = window.srcState;
+            for (let _i = 0; !ss && _i < 60; _i++) {{
+                await new Promise(r => setTimeout(r, 500));
+                ss = window.srcState;
+            }}
+            if (!ss) return {{ok:false, error:'window.srcState missing after 30s wait'}};
             const bin = atob({json.dumps(b64)});
             const bytes = new Uint8Array(bin.length);
             for (let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
@@ -612,8 +666,12 @@ class LiveEditor:
         if not init.get("ok"):
             return {"ok": False, "error": "init_src_draft failed", "init": init}
         res = await self._src_eval(f"""async () => {{
-            const ss = window.srcState;
-            if (!ss) return {{ok:false, error:'window.srcState missing'}};
+            let ss = window.srcState;
+            for (let _i = 0; !ss && _i < 60; _i++) {{
+                await new Promise(r => setTimeout(r, 500));
+                ss = window.srcState;
+            }}
+            if (!ss) return {{ok:false, error:'window.srcState missing after 30s wait'}};
             const existed = !!ss.list()[{json.dumps(path)}];
             await ss.deleteFile({json.dumps(path)});
             let saved = false;

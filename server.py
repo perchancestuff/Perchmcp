@@ -3332,9 +3332,84 @@ async def rename_generator(new_name: Annotated[str, Field(description='New name 
     data = result.get("result") if isinstance(result, dict) else result
     return json.dumps(data, ensure_ascii=False, indent=2, default=str)
 
+
+_META_KEYMAP = {"short_title": "shortTitle"}
+
+async def _verify_public_meta(name, fields, tries=8):
+    """Poll generator_stats until public metaData matches fields (or tries out)."""
+    want = {_META_KEYMAP.get(k, k): v for k, v in fields.items() if v}
+    last = {}
+    for i in range(tries):
+        st = await API.generator_stats(name)
+        md = (st.get("metaData") or {}) if isinstance(st, dict) else {}
+        mism = {}
+        for k, v in want.items():
+            if k == "tags":
+                got = md.get("tags")
+                got_s = ", ".join(got) if isinstance(got, list) else (got or "")
+                if got_s and got_s != v: mism[k] = got_s
+            elif k in md and md[k] != v:
+                mism[k] = md[k]
+            elif k not in md and k in ("title", "description", "image"):
+                mism[k] = None
+        last = {"verified": not mism, "mismatches": mism, "metaData": md,
+                "lastEditTime": st.get("lastEditTime") if isinstance(st, dict) else None,
+                "attempts": i + 1}
+        if not mism: return last
+        if i + 1 < tries: await asyncio.sleep(2)
+    return last
+
+async def _repair_public_meta(name, fields, force=False):
+    """Session open + locked by caller. Verify public meta; re-save, then
+    touch-and-revert a marker to force a real save if saveGenerator no-ops."""
+    v = await _verify_public_meta(name, fields, tries=4)
+    if v["verified"]: return v
+    save_res = await EDITOR.save_live()
+    v = await _verify_public_meta(name, fields, tries=4)
+    v["resave"] = {"server_saved": save_res.get("server_saved"),
+                   "save_api": save_res.get("save_api"),
+                   "meta_published": save_res.get("meta_published")}
+    if v["verified"]: return v
+    original = WORKSPACE.read_model(name)
+    marker = "\n// perch-meta-sync\n"
+    touched = original[:-len(marker)] if original.endswith(marker) else original.rstrip("\n") + marker
+    for content in (touched, original):
+        WORKSPACE.write_model(name, content)
+        async with _push_lock(name):
+            pushed = json.loads(await _push_all_impl(name, False, False, True, True, save_even_if_no_work=True))
+        v["touch_push_ok"] = pushed.get("ok")
+        v2 = await _verify_public_meta(name, fields, tries=4)
+        v.update({k: v2[k] for k in ("verified", "mismatches", "metaData", "lastEditTime")})
+        if v["verified"] and content == original: break
+    if WORKSPACE.read_model(name) != original:
+        WORKSPACE.write_model(name, original)
+    return v
+
+async def _publish_meta(name, fields, force=False):
+    """Start, push panes, save, and verify public meta actually changed."""
+    async with _SESSION_LOCK:
+        cur = SESSION.generator_name
+        if SESSION.running and cur and cur != name and _is_dirty(cur):
+            return {"ok": False, "error": f"live session on '{cur}' has unsaved/dirty draft; refusing to navigate away"}
+        if not (SESSION.running and cur == name):
+            _SESSION_EPOCH[0] += 1
+            started = await SESSION.open_generator(name)
+            if not started.get("ok"):
+                return {"ok": False, "error": "start failed", "start": started}
+        async with _push_lock(name):
+            if _is_dirty(name) and not force:
+                return {"ok": False, "error": f"draft dirty ({_dirty_msg(name)}); reconcile first"}
+            pushed = json.loads(await _push_all_impl(name, False, False, force, True, save_even_if_no_work=True))
+        if not pushed.get("ok"):
+            return {"ok": False, "error": pushed.get("error") or "push failed", "pushed": pushed}
+        v = await _repair_public_meta(name, fields, force)
+        return {"ok": bool(v["verified"]), "published": bool(v["verified"]),
+                "meta_verified": v, "pushed": pushed,
+                "snapshot": pushed.get("history_snapshot")}
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
-async def set_meta(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], title: Annotated[str, Field(description='Share/search title; empty keeps current')] = "", short_title: Annotated[str, Field(description='Short title; empty keeps current')] = "", description: Annotated[str, Field(description='Share/search description; empty keeps current')] = "", tags: Annotated[str, Field(description='Comma-separated tags; empty keeps current')] = "", image: Annotated[str, Field(description='Share image URL; empty keeps current')] = "", icon: Annotated[str, Field(description='Icon URL; empty keeps current')] = "") -> str:
-    """Set $meta metadata (title/shortTitle/description/tags/image/icon) in the workspace main.pjs, creating the $meta block if missing. Empty fields keep current values. Local edit only: push_all + save_live to publish, verify with generator_stats. Not dynamic_meta (runtime share overrides); not rename_generator (URL name)."""
+async def set_meta(name: Annotated[str, Field(description='Generator name, the <name> in perchance.org/<name>')], title: Annotated[str, Field(description='Share/search title; empty keeps current')] = "", short_title: Annotated[str, Field(description='Short title; empty keeps current')] = "", description: Annotated[str, Field(description='Share/search description; empty keeps current')] = "", tags: Annotated[str, Field(description='Comma-separated tags; empty keeps current')] = "", image: Annotated[str, Field(description='Share image URL; empty keeps current')] = "", icon: Annotated[str, Field(description='Icon URL; empty keeps current')] = "", publish: Annotated[bool, Field(description='Also start, push, save, and verify public meta matches; repairs a no-op save automatically')] = False, force: Annotated[bool, Field(description='Force publish push past dirty/diverged draft')] = False) -> str:
+    """Set $meta metadata (title/shortTitle/description/tags/image/icon) in the workspace main.pjs, creating the $meta block if missing. Empty fields keep current values. publish=true does start+push+save and only reports published when generator_stats public meta matches, auto-repairing no-op saves. Not dynamic_meta (runtime share overrides); not rename_generator (URL name)."""
     try:
         fields = {"title": title, "shortTitle": short_title, "description": description, "tags": tags, "image": image, "icon": icon}
         fields = {k: v.strip() for k, v in fields.items() if v and v.strip()}
@@ -3364,7 +3439,13 @@ async def set_meta(name: Annotated[str, Field(description='Generator name, the <
                     lines[hit] = f"  {k} = {v}"
                 changed.append(k)
         WORKSPACE.write_model(name, "\n".join(lines) + "\n")
-        return _ok(name=name, changed=changed, meta=fields, note="local workspace only; push_all + save_live to publish, verify with generator_stats")
+        if not publish:
+            return _ok(name=name, changed=changed, meta=fields, note="local workspace only; set_meta publish=true to publish+verify")
+        pub = await _publish_meta(name, fields, force)
+        if not pub.get("ok"):
+            return _err(pub.get("error") or "meta publish not verified", name=name, changed=changed, meta=fields, publish_result=pub)
+        return _ok(name=name, changed=changed, meta=fields, published=True,
+                   meta_verified=pub["meta_verified"], snapshot=pub.get("snapshot"))
     except Exception as e:
         return _err(str(e), name=name)
 
@@ -3523,7 +3604,12 @@ async def brand_generator(name: Annotated[str, Field(description='Generator name
         if not pushed.get("ok"):
             return _err(pushed.get("error") or "publish failed", name=name, plan=plan,
                         published=False, pushed=pushed, snapshot=pushed.get("history_snapshot"))
-        return _ok(name=name, plan=plan, published=True, pushed=pushed,
+        v = await _repair_public_meta(name, plan, force)
+        if not v["verified"]:
+            return _err("branding pushed but public meta not verified", name=name, plan=plan,
+                        published=False, pushed=pushed, meta_verified=v,
+                        snapshot=pushed.get("history_snapshot"))
+        return _ok(name=name, plan=plan, published=True, pushed=pushed, meta_verified=v,
                    snapshot=pushed.get("history_snapshot"))
     except Exception as e:
         return _err(str(e), name=name)
