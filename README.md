@@ -13,6 +13,7 @@
 [![PyPI](https://img.shields.io/pypi/v/perch-mcp)](https://pypi.org/project/perch-mcp/)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.11-blue)](https://pypi.org/project/perch-mcp/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Donate-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/forgedonation)
 
 Pull any generator’s source without a browser.  
 Edit it on disk with structure-aware tools.  
@@ -21,7 +22,9 @@ Then undo everything if you change your mind.
 
 **129 tools. Python. stdio + HTTP.**
 
-Community: [Forge Forum](https://perchance.org/forge-forum) for releases, help, and showcases.  
+Community: [Forge Forum](https://perchance.org/forge-forum) for releases, help, and showcases.
+
+Support development: [Ko-fi](https://ko-fi.com/forgedonation)  
 Files on disk are the source of truth — not chat history.
 
 Built for long agent sessions that don’t lose context.
